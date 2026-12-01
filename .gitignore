@@ -25,3 +25,11 @@ Thumbs.db
 # Phase 1 survey output (internal schema details, not published)
 docs/*.md
 discovery/output/
+# Phase 2 local-only (Embedded_PG, mapping, reports)
+warehouse/local/
+# Phase 3 local-only (Extract_Plan, Checkpoint_Report_P3, run.log)
+etl/local/
+# Phase 4 local-only (KPI_Results_File, Reconciliation_File, Dashboard_Mockup, Checkpoint_Report_P4)
+analytics/local/
+# Phase 5 local-only (Run_History, Step_Log, Ops_Report, Source_Reconciliation_File, Health_File, Scheduler_Definition, Checkpoint_Report_P5)
+ops/local/
