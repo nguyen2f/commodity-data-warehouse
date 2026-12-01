@@ -1,0 +1,86 @@
+"""Đường dẫn cố định của Git_Repo, Local_Only_Artifact Phase 4 và đầu vào Phase 1/2/3.
+
+Mọi đường dẫn tính từ vị trí file này (``analytics/dwh_analytics/paths.py``), không đọc biến môi
+trường hay tham số dòng lệnh, nên Analytics_Tool luôn làm việc trên đúng Git_Repo chứa nó.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+__all__ = [
+    "ANALYTICS_DIR",
+    "ANALYTICS_LOCAL_DIR",
+    "ANALYTICS_PACKAGE_DIR",
+    "CHECKPOINT_P4_PATH",
+    "CONFIRMED_MEANINGS_PATH",
+    "DISCOVERY_DIR",
+    "DISCOVERY_OUTPUT_DIR",
+    "DOCS_DIR",
+    "ENV_PATH",
+    "ETL_DIR",
+    "KPI_RESULTS_PATH",
+    "LOCAL_GUIDE_PATH",
+    "MANIFEST_PATH",
+    "MART_APPLY_PATH",
+    "MIGRATIONS_DIR",
+    "MOCKUP_DIR",
+    "MOCKUP_PATH",
+    "PERSISTENT_DWH_DIR",
+    "POWERBI_DIR",
+    "RECONCILIATION_PATH",
+    "REPO_ROOT",
+    "RUN_LOG_PATH",
+    "SNAPSHOT_PATH",
+    "SOURCE_MAPPING_PATH",
+    "VIEW_MANIFEST_PATH",
+    "VIEW_MIGRATION_NAME",
+    "VIEW_MIGRATION_PATH",
+    "WAREHOUSE_DIR",
+    "WAREHOUSE_LOCAL_DIR",
+]
+
+# analytics/dwh_analytics/paths.py -> parents[0] = dwh_analytics, [1] = analytics, [2] = Git_Repo
+REPO_ROOT: Path = Path(__file__).resolve().parents[2]
+
+# Phase4_Committable_File
+ANALYTICS_DIR: Path = REPO_ROOT / "analytics"
+ANALYTICS_PACKAGE_DIR: Path = ANALYTICS_DIR / "dwh_analytics"
+VIEW_MANIFEST_PATH: Path = ANALYTICS_DIR / "view_manifest.json"
+POWERBI_DIR: Path = ANALYTICS_DIR / "powerbi"
+
+# Local_Only_Artifact Phase 4 (bị .gitignore bỏ qua qua mẫu ``analytics/local/``)
+ANALYTICS_LOCAL_DIR: Path = ANALYTICS_DIR / "local"
+MOCKUP_DIR: Path = ANALYTICS_LOCAL_DIR / "mockup"
+MOCKUP_PATH: Path = MOCKUP_DIR / "index.html"
+KPI_RESULTS_PATH: Path = ANALYTICS_LOCAL_DIR / "kpi_results.json"
+RECONCILIATION_PATH: Path = ANALYTICS_LOCAL_DIR / "reconciliation.json"
+MART_APPLY_PATH: Path = ANALYTICS_LOCAL_DIR / "mart_apply.json"
+CHECKPOINT_P4_PATH: Path = ANALYTICS_LOCAL_DIR / "checkpoint_report_p4.md"
+RUN_LOG_PATH: Path = ANALYTICS_LOCAL_DIR / "run.log"
+
+# Local_Power_BI_Guide (bị .gitignore bỏ qua qua mẫu ``docs/*.md``)
+DOCS_DIR: Path = REPO_ROOT / "docs"
+LOCAL_GUIDE_PATH: Path = DOCS_DIR / "POWER_BI_GUIDE.md"
+
+# Env_File (chỉ đọc trong bộ nhớ; không in, không ghi)
+ENV_PATH: Path = REPO_ROOT / ".env"
+
+# Đầu vào Phase 1 (chỉ đọc)
+DISCOVERY_DIR: Path = REPO_ROOT / "discovery"
+DISCOVERY_OUTPUT_DIR: Path = DISCOVERY_DIR / "output"
+SNAPSHOT_PATH: Path = DISCOVERY_OUTPUT_DIR / "ccp_snapshot.json"
+CONFIRMED_MEANINGS_PATH: Path = DISCOVERY_OUTPUT_DIR / "confirmed_meanings.json"
+
+# Đầu vào Phase 2 (chỉ đọc, trừ View_Migration là file Phase 4) và Persistent_DWH
+WAREHOUSE_DIR: Path = REPO_ROOT / "warehouse"
+WAREHOUSE_LOCAL_DIR: Path = WAREHOUSE_DIR / "local"
+MIGRATIONS_DIR: Path = WAREHOUSE_DIR / "migrations"
+VIEW_MIGRATION_NAME: str = "007_create_analytics_views.sql"
+VIEW_MIGRATION_PATH: Path = MIGRATIONS_DIR / VIEW_MIGRATION_NAME
+MANIFEST_PATH: Path = WAREHOUSE_DIR / "schema_manifest.json"
+SOURCE_MAPPING_PATH: Path = WAREHOUSE_LOCAL_DIR / "source_mapping.json"
+PERSISTENT_DWH_DIR: Path = WAREHOUSE_LOCAL_DIR / "dwh_pg"
+
+# Phase 3 (chỉ import)
+ETL_DIR: Path = REPO_ROOT / "etl"

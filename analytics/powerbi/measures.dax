@@ -1,0 +1,144 @@
+// DAX_Measures cho dashboard Phase 4 (bảng = tên Analytics_View đã import ở chế độ Import).
+//
+// Cách dùng: Power BI Desktop > DAX query view, dán toàn bộ tệp, chạy, rồi chọn
+// "Update model with changes" cho từng measure; hoặc tạo từng measure bằng New measure với phần
+// sau dấu "=" và đặt measure vào đúng bảng ghi sau MEASURE.
+//
+// Quy tắc: chỉ tham chiếu bảng và cột có trong analytics/view_manifest.json; không chuỗi giá trị mã.
+// Cột tỷ số của view (order_to_trade_ratio, share_ratio) là giá trị theo grain của view; khi gộp
+// nhiều dòng phải dùng measure tỷ số bên dưới, không cộng cột tỷ số.
+
+DEFINE
+
+    // ---------------------------------------------------------------------
+    // Tổng quan thị trường (v_powerbi_trading_overview)
+    // ---------------------------------------------------------------------
+
+    // Cơ sở khớp (fact_trades): tổng match_qty, không chia đôi (PA4-01).
+    MEASURE v_powerbi_trading_overview[Tổng khối lượng khớp] =
+        SUM ( v_powerbi_trading_overview[match_qty] )
+
+    // Cơ sở khớp (fact_trades): số dòng khớp.
+    MEASURE v_powerbi_trading_overview[Số dòng khớp] =
+        SUM ( v_powerbi_trading_overview[trade_row_count] )
+
+    // Cơ sở lệnh (fact_orders): số lệnh.
+    MEASURE v_powerbi_trading_overview[Số lệnh] =
+        SUM ( v_powerbi_trading_overview[order_count] )
+
+    // Cơ sở lệnh (fact_orders): số lệnh có exec_qty > 0.
+    MEASURE v_powerbi_trading_overview[Số lệnh khớp] =
+        SUM ( v_powerbi_trading_overview[executed_order_count] )
+
+    // Cơ sở lệnh: khối lượng đặt.
+    MEASURE v_powerbi_trading_overview[KL đặt] =
+        SUM ( v_powerbi_trading_overview[order_qty] )
+
+    // Cơ sở lệnh: khối lượng khớp của lệnh.
+    MEASURE v_powerbi_trading_overview[KL khớp của lệnh] =
+        SUM ( v_powerbi_trading_overview[exec_qty] )
+
+    // Cơ sở lệnh: khối lượng hủy.
+    MEASURE v_powerbi_trading_overview[KL hủy] =
+        SUM ( v_powerbi_trading_overview[cancel_qty] )
+
+    // Order_To_Trade_Ratio = Số lệnh / Số lệnh khớp; DIVIDE trả BLANK khi mẫu số bằng 0 (Req 5.4).
+    MEASURE v_powerbi_trading_overview[Order-to-Trade Ratio] =
+        DIVIDE ( [Số lệnh], [Số lệnh khớp] )
+
+    // ---------------------------------------------------------------------
+    // Phân tích thành viên (v_member_activity, v_member_market_share)
+    // ---------------------------------------------------------------------
+
+    // Cơ sở lệnh: số lệnh của thành viên.
+    MEASURE v_member_activity[Số lệnh (thành viên)] =
+        SUM ( v_member_activity[order_count] )
+
+    // Cơ sở lệnh: số lệnh khớp của thành viên.
+    MEASURE v_member_activity[Số lệnh khớp (thành viên)] =
+        SUM ( v_member_activity[executed_order_count] )
+
+    // Cơ sở lệnh: khối lượng khớp của lệnh theo thành viên.
+    MEASURE v_member_activity[KL khớp của lệnh (thành viên)] =
+        SUM ( v_member_activity[exec_qty] )
+
+    // Order_To_Trade_Ratio theo thành viên; BLANK khi không có lệnh khớp.
+    MEASURE v_member_activity[Order-to-Trade Ratio (thành viên)] =
+        DIVIDE ( [Số lệnh (thành viên)], [Số lệnh khớp (thành viên)] )
+
+    // Bảng tổng hợp ngày: khối lượng khớp chiều Mua (cột buy_match_qty).
+    MEASURE v_member_activity[KL khớp Mua] =
+        SUM ( v_member_activity[buy_match_qty] )
+
+    // Bảng tổng hợp ngày: khối lượng khớp chiều Bán (cột sell_match_qty).
+    MEASURE v_member_activity[KL khớp Bán] =
+        SUM ( v_member_activity[sell_match_qty] )
+
+    // Thị phần trong kỳ đang lọc: exec_qty của thành viên chia exec_qty của mọi thành viên
+    // (gồm thành viên không xác định trong mẫu số, PA4-03); bộ lọc ngày vẫn giữ.
+    MEASURE v_member_activity[Thị phần thành viên] =
+        DIVIDE (
+            [KL khớp của lệnh (thành viên)],
+            CALCULATE (
+                [KL khớp của lệnh (thành viên)],
+                ALL (
+                    v_member_activity[member_code],
+                    v_member_activity[member_name],
+                    v_member_activity[is_unknown_member]
+                )
+            )
+        )
+
+    // Hạng thành viên trong kỳ đang lọc theo KL khớp của lệnh giảm dần; thành viên không xác định
+    // không được xếp hạng (BLANK). Hạng toàn kỳ có tie-break theo mã: cột v_member_market_share[rank_no].
+    MEASURE v_member_activity[Hạng thành viên] =
+        VAR _known =
+            CALCULATETABLE (
+                VALUES ( v_member_activity[member_code] ),
+                ALL (
+                    v_member_activity[member_code],
+                    v_member_activity[member_name],
+                    v_member_activity[is_unknown_member]
+                ),
+                v_member_activity[is_unknown_member] = FALSE ()
+            )
+        RETURN
+            IF (
+                HASONEVALUE ( v_member_activity[member_code] )
+                    && NOT SELECTEDVALUE ( v_member_activity[is_unknown_member], TRUE () ),
+                RANKX ( _known, [KL khớp của lệnh (thành viên)], , DESC, SKIP )
+            )
+
+    // Thị phần toàn kỳ đã tính sẵn trong view (một dòng mỗi mã thành viên).
+    MEASURE v_member_market_share[Thị phần toàn kỳ] =
+        SUM ( v_member_market_share[share_ratio] )
+
+    // ---------------------------------------------------------------------
+    // Phân bổ nhóm hàng hóa (v_commodity_group_activity)
+    // ---------------------------------------------------------------------
+
+    // Cơ sở lệnh: khối lượng khớp của lệnh theo nhóm hàng hóa.
+    MEASURE v_commodity_group_activity[KL khớp của lệnh (nhóm hàng)] =
+        SUM ( v_commodity_group_activity[exec_qty] )
+
+    // Tỷ trọng nhóm hàng trong kỳ đang lọc: nhóm chia tổng mọi nhóm (gồm nhóm NULL).
+    MEASURE v_commodity_group_activity[Tỷ trọng nhóm hàng] =
+        DIVIDE (
+            [KL khớp của lệnh (nhóm hàng)],
+            CALCULATE (
+                [KL khớp của lệnh (nhóm hàng)],
+                ALL ( v_commodity_group_activity[commodity_group_code] )
+            )
+        )
+
+// Truy vấn kiểm tra nhanh trong DAX query view (không có chuỗi).
+EVALUATE
+    {
+        (
+            [Tổng khối lượng khớp],
+            [Số dòng khớp],
+            [Số lệnh],
+            [Số lệnh khớp],
+            [Order-to-Trade Ratio]
+        )
+    }

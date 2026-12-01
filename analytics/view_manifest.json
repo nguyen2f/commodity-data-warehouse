@@ -1,0 +1,113 @@
+{
+  "format": "dwh-view-manifest",
+  "version": 1,
+  "schema": "mart",
+  "migration": "007_create_analytics_views.sql",
+  "views": [
+    {
+      "name": "v_calendar",
+      "grain": ["date_key"],
+      "basis": "DIM",
+      "description": "Lịch ngày cho Power BI: một dòng cho mỗi dòng của dim_date, gồm dòng ngày không xác định (date_key = -1).",
+      "columns": [
+        {"name": "date_key", "type": "integer", "description": "Khóa ngày dạng YYYYMMDD; -1 là ngày không xác định."},
+        {"name": "full_date", "type": "date", "description": "Ngày lịch; NULL ở dòng ngày không xác định."},
+        {"name": "year", "type": "smallint", "description": "Năm của ngày lịch."},
+        {"name": "quarter", "type": "smallint", "description": "Quý trong năm (1 đến 4)."},
+        {"name": "month", "type": "smallint", "description": "Tháng trong năm (1 đến 12)."},
+        {"name": "day_of_month", "type": "smallint", "description": "Ngày trong tháng (1 đến 31)."},
+        {"name": "day_of_week", "type": "smallint", "description": "Thứ trong tuần theo quy ước của dim_date."},
+        {"name": "is_weekend", "type": "boolean", "description": "Đúng khi ngày rơi vào cuối tuần."}
+      ]
+    },
+    {
+      "name": "v_powerbi_trading_overview",
+      "grain": ["date_key"],
+      "basis": "ORDER+TRADE",
+      "description": "Tổng quan thị trường theo ngày: chỉ số lệnh tính từ fact_orders, chỉ số khớp tính từ fact_trades; một dòng cho mỗi ngày có lệnh hoặc có dòng khớp.",
+      "columns": [
+        {"name": "date_key", "type": "integer", "description": "Khóa ngày giao dịch dạng YYYYMMDD; -1 là ngày không xác định."},
+        {"name": "full_date", "type": "date", "description": "Ngày lịch lấy từ dim_date; NULL khi date_key = -1."},
+        {"name": "year", "type": "smallint", "description": "Năm của ngày giao dịch."},
+        {"name": "quarter", "type": "smallint", "description": "Quý của ngày giao dịch."},
+        {"name": "month", "type": "smallint", "description": "Tháng của ngày giao dịch."},
+        {"name": "order_count", "type": "bigint", "description": "Số lệnh: số dòng fact_orders trong ngày (cơ sở lệnh)."},
+        {"name": "executed_order_count", "type": "bigint", "description": "Số lệnh khớp: số dòng fact_orders có exec_qty > 0 trong ngày (cơ sở lệnh)."},
+        {"name": "order_qty", "type": "numeric", "description": "Khối lượng đặt: tổng order_qty của lệnh trong ngày, NULL tính là 0 (cơ sở lệnh)."},
+        {"name": "exec_qty", "type": "numeric", "description": "Khối lượng khớp của lệnh: tổng exec_qty trong ngày, NULL tính là 0 (cơ sở lệnh)."},
+        {"name": "cancel_qty", "type": "numeric", "description": "Khối lượng hủy: tổng cancel_qty của lệnh trong ngày, NULL tính là 0 (cơ sở lệnh)."},
+        {"name": "trade_row_count", "type": "bigint", "description": "Số dòng khớp: số dòng fact_trades trong ngày (cơ sở khớp)."},
+        {"name": "match_qty", "type": "numeric", "description": "Tổng khối lượng khớp: tổng match_qty của fact_trades trong ngày, NULL tính là 0 (cơ sở khớp)."},
+        {"name": "order_to_trade_ratio", "type": "numeric", "description": "Tỷ lệ Số lệnh trên Số lệnh khớp, làm tròn 6 chữ số thập phân; NULL khi Số lệnh khớp bằng 0."}
+      ]
+    },
+    {
+      "name": "v_member_activity",
+      "grain": ["date_key", "member_code"],
+      "basis": "ORDER+SUMMARY",
+      "description": "Hoạt động theo ngày và mã thành viên: chỉ số lệnh từ fact_orders, khối lượng khớp Mua/Bán từ fact_daily_trading_summary; gộp mọi phiên bản dim_member cùng mã.",
+      "columns": [
+        {"name": "date_key", "type": "integer", "description": "Khóa ngày dạng YYYYMMDD; -1 là ngày không xác định."},
+        {"name": "member_code", "type": "character varying(10)", "description": "Mã thành viên của phiên bản dim_member được Fact tham chiếu; chuỗi rỗng ở thành viên không xác định."},
+        {"name": "member_name", "type": "character varying(255)", "description": "Tên thành viên lấy từ phiên bản hiện hành (is_current) cùng mã."},
+        {"name": "is_unknown_member", "type": "boolean", "description": "Đúng khi mã thành viên là mã của dòng thành viên không xác định (member_key = -1)."},
+        {"name": "order_count", "type": "bigint", "description": "Số lệnh của thành viên trong ngày."},
+        {"name": "executed_order_count", "type": "bigint", "description": "Số lệnh có exec_qty > 0 của thành viên trong ngày."},
+        {"name": "order_qty", "type": "numeric", "description": "Tổng khối lượng đặt của thành viên trong ngày, NULL tính là 0."},
+        {"name": "exec_qty", "type": "numeric", "description": "Tổng khối lượng khớp của lệnh của thành viên trong ngày, NULL tính là 0."},
+        {"name": "buy_match_qty", "type": "numeric", "description": "Tổng khối lượng khớp chiều Mua từ bảng tổng hợp ngày, NULL tính là 0."},
+        {"name": "sell_match_qty", "type": "numeric", "description": "Tổng khối lượng khớp chiều Bán từ bảng tổng hợp ngày, NULL tính là 0."},
+        {"name": "order_to_trade_ratio", "type": "numeric", "description": "Tỷ lệ Số lệnh trên Số lệnh khớp của thành viên trong ngày, làm tròn 6 chữ số; NULL khi Số lệnh khớp bằng 0."}
+      ]
+    },
+    {
+      "name": "v_member_market_share",
+      "grain": ["member_code"],
+      "basis": "ORDER",
+      "description": "Thị phần và xếp hạng thành viên theo tổng exec_qty của fact_orders trên toàn bộ thời gian; thành viên không xác định có trong mẫu số nhưng không được xếp hạng.",
+      "columns": [
+        {"name": "member_code", "type": "character varying(10)", "description": "Mã thành viên, gộp mọi phiên bản dim_member cùng mã."},
+        {"name": "member_name", "type": "character varying(255)", "description": "Tên thành viên lấy từ phiên bản hiện hành (is_current) cùng mã."},
+        {"name": "is_unknown_member", "type": "boolean", "description": "Đúng khi mã thành viên là mã của dòng thành viên không xác định (member_key = -1)."},
+        {"name": "exec_qty", "type": "numeric", "description": "Tổng khối lượng khớp của lệnh của thành viên, NULL tính là 0."},
+        {"name": "share_ratio", "type": "numeric", "description": "Thị phần: exec_qty của thành viên chia tổng exec_qty của mọi lệnh, làm tròn 6 chữ số; NULL khi tổng bằng 0."},
+        {"name": "rank_no", "type": "bigint", "description": "Hạng từ 1 theo exec_qty giảm dần rồi mã thành viên tăng dần; NULL với thành viên không xác định."},
+        {"name": "is_top10", "type": "boolean", "description": "Đúng khi và chỉ khi hạng nhỏ hơn hoặc bằng 10."}
+      ]
+    },
+    {
+      "name": "v_commodity_group_activity",
+      "grain": ["date_key", "commodity_group_code"],
+      "basis": "ORDER",
+      "description": "Phân bổ theo nhóm hàng hóa mỗi ngày: fact_orders nối dim_contract rồi dim_commodity; nhóm NULL là một nhóm riêng; hiển thị mã nhóm thô.",
+      "columns": [
+        {"name": "date_key", "type": "integer", "description": "Khóa ngày dạng YYYYMMDD; -1 là ngày không xác định."},
+        {"name": "commodity_group_code", "type": "character varying(20)", "description": "Mã nhóm hàng hóa thô của dim_commodity; NULL là nhóm chưa phân loại."},
+        {"name": "order_count", "type": "bigint", "description": "Số lệnh của nhóm trong ngày."},
+        {"name": "executed_order_count", "type": "bigint", "description": "Số lệnh có exec_qty > 0 của nhóm trong ngày."},
+        {"name": "exec_qty", "type": "numeric", "description": "Tổng khối lượng khớp của lệnh của nhóm trong ngày, NULL tính là 0."}
+      ]
+    },
+    {
+      "name": "v_contract_daily_ohlc",
+      "grain": ["date_key", "contract_key"],
+      "basis": "TRADE",
+      "description": "Giá mở, đóng, cao, thấp và khối lượng khớp theo hợp đồng mỗi ngày, tính từ fact_trades nối dim_contract.",
+      "columns": [
+        {"name": "date_key", "type": "integer", "description": "Khóa ngày giao dịch dạng YYYYMMDD; -1 là ngày không xác định."},
+        {"name": "contract_key", "type": "bigint", "description": "Khóa hợp đồng của dim_contract; -1 là hợp đồng không xác định."},
+        {"name": "contract_code", "type": "character varying(20)", "description": "Mã hợp đồng."},
+        {"name": "contract_name", "type": "character varying(500)", "description": "Tên hợp đồng."},
+        {"name": "commodity_code", "type": "character varying(20)", "description": "Mã hàng hóa của hợp đồng."},
+        {"name": "open_price", "type": "numeric(20,6)", "description": "Giá mở cửa: match_price của dòng có (exec_time, trade_id) nhỏ nhất trong các dòng có giá và thời điểm khớp."},
+        {"name": "close_price", "type": "numeric(20,6)", "description": "Giá đóng cửa: match_price của dòng có (exec_time, trade_id) lớn nhất trong các dòng có giá và thời điểm khớp."},
+        {"name": "high_price", "type": "numeric(20,6)", "description": "Giá cao nhất trong các match_price khác NULL."},
+        {"name": "low_price", "type": "numeric(20,6)", "description": "Giá thấp nhất trong các match_price khác NULL."},
+        {"name": "match_qty", "type": "numeric", "description": "Tổng khối lượng khớp, NULL tính là 0."},
+        {"name": "trade_row_count", "type": "bigint", "description": "Số dòng khớp của hợp đồng trong ngày."},
+        {"name": "first_exec_time", "type": "timestamp(6) without time zone", "description": "Thời điểm khớp sớm nhất."},
+        {"name": "last_exec_time", "type": "timestamp(6) without time zone", "description": "Thời điểm khớp muộn nhất."}
+      ]
+    }
+  ]
+}
