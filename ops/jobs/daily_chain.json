@@ -1,0 +1,58 @@
+{
+  "format": "dwh-ops-job",
+  "version": 1,
+  "name": "daily_chain",
+  "description": "Chuỗi vận hành hằng ngày trên DEV cục bộ",
+  "steps": [
+    {
+      "id": "dwh-ensure",
+      "cwd": "ops",
+      "timeout_s": 300,
+      "depends_on": [],
+      "run_if": "deps_succeeded",
+      "command": ["uv", "run", "--no-project", "--python", "3.12", "--with", "pgserver==0.1.4",
+                  "--with", "psycopg2-binary==2.9.10", "python", "-B", "-m", "dwh_ops", "dwh-ensure"],
+      "retry": {"max_retries": 0, "on_exit_codes": [], "base_delay_s": 60, "factor": 2, "max_delay_s": 600}
+    },
+    {
+      "id": "etl",
+      "cwd": "etl",
+      "timeout_s": 3600,
+      "depends_on": ["dwh-ensure"],
+      "run_if": "deps_succeeded",
+      "command": ["uv", "run", "--no-project", "--python", "3.12", "--with", "pgserver==0.1.4",
+                  "--with", "psycopg2-binary==2.9.10", "python", "-B", "-m", "etl_pipeline", "run"],
+      "retry": {"max_retries": 3, "on_exit_codes": [6], "base_delay_s": 60, "factor": 2, "max_delay_s": 600}
+    },
+    {
+      "id": "analytics",
+      "cwd": "analytics",
+      "timeout_s": 1800,
+      "depends_on": ["etl"],
+      "run_if": "deps_succeeded",
+      "command": ["uv", "run", "--no-project", "--python", "3.12", "--with", "pgserver==0.1.4",
+                  "--with", "psycopg2-binary==2.9.10", "python", "-B", "-m", "dwh_analytics", "run"],
+      "retry": {"max_retries": 0, "on_exit_codes": [], "base_delay_s": 60, "factor": 2, "max_delay_s": 600}
+    },
+    {
+      "id": "reconcile-source",
+      "cwd": "ops",
+      "timeout_s": 1800,
+      "depends_on": ["etl"],
+      "run_if": "deps_succeeded",
+      "command": ["uv", "run", "--no-project", "--python", "3.12", "--with", "pgserver==0.1.4",
+                  "--with", "psycopg2-binary==2.9.10", "python", "-B", "-m", "dwh_ops", "reconcile-source"],
+      "retry": {"max_retries": 3, "on_exit_codes": [6], "base_delay_s": 60, "factor": 2, "max_delay_s": 600}
+    },
+    {
+      "id": "health",
+      "cwd": "ops",
+      "timeout_s": 600,
+      "depends_on": [],
+      "run_if": "always",
+      "command": ["uv", "run", "--no-project", "--python", "3.12", "--with", "pgserver==0.1.4",
+                  "--with", "psycopg2-binary==2.9.10", "python", "-B", "-m", "dwh_ops", "health"],
+      "retry": {"max_retries": 0, "on_exit_codes": [], "base_delay_s": 60, "factor": 2, "max_delay_s": 600}
+    }
+  ]
+}

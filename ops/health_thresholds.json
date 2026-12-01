@@ -1,0 +1,19 @@
+{
+  "format": "dwh-ops-health-thresholds",
+  "version": 1,
+  "max_success_age_hours": 26,
+  "stale_running_hours": 6,
+  "max_watermark_lag_hours": null,
+  "dq_warn_per_job": {
+    "ORPHAN_LOOKUP": 50,
+    "DUPLICATE_SOURCE_KEY": 10,
+    "DATE_OUT_OF_RANGE": 0,
+    "EMPTY_NATURAL_KEY": 0,
+    "EMPTY_BUSINESS_KEY": 0,
+    "MEMBER_BEFORE_FIRST_VERSION": 0
+  },
+  "dwh_dir_mb": {"warn": 2048, "fail": 8192},
+  "ops_local_mb": {"warn": 512, "fail": 4096},
+  "free_disk_gb": {"warn": 10, "fail": 2},
+  "promotion": {"max_evidence_age_days": 7}
+}

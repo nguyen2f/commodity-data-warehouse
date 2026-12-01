@@ -1,0 +1,15 @@
+{
+  "format": "dwh-ops-recon-manifest",
+  "version": 1,
+  "tables": [
+    {"dwh_table": "dim_commodity", "kind": "DIM", "key": "commodity_code", "surrogate_key": "commodity_key", "measures": []},
+    {"dwh_table": "dim_contract", "kind": "DIM", "key": "contract_code", "surrogate_key": "contract_key", "measures": []},
+    {"dwh_table": "dim_member", "kind": "DIM_SCD2", "key": "member_code", "surrogate_key": "member_key", "measures": []},
+    {"dwh_table": "dim_account", "kind": "DIM", "key": "account_no", "surrogate_key": "account_key", "measures": []},
+    {"dwh_table": "fact_orders", "kind": "FACT", "key": "order_id", "surrogate_key": "order_key",
+     "measures": ["order_qty", "exec_qty", "cancel_qty"]},
+    {"dwh_table": "fact_order_events", "kind": "FACT", "key": "source_event_id", "surrogate_key": "order_event_key",
+     "measures": ["order_qty", "exec_qty"]},
+    {"dwh_table": "fact_trades", "kind": "FACT", "key": "trade_id", "surrogate_key": "trade_key", "measures": ["match_qty"]}
+  ]
+}
