@@ -1,0 +1,413 @@
+{
+  "format": "dwh-schema-manifest",
+  "version": 1,
+  "schemas": ["dwh", "etl"],
+  "tables": [
+    {
+      "schema": "dwh", "name": "dim_date", "entity": "date", "expected_rows": 3653,
+      "columns": [
+        {"name": "date_key", "type": "integer", "not_null": true, "identity": "", "default": null},
+        {"name": "full_date", "type": "date", "not_null": false, "identity": "", "default": null},
+        {"name": "day_of_month", "type": "smallint", "not_null": false, "identity": "", "default": null},
+        {"name": "month", "type": "smallint", "not_null": false, "identity": "", "default": null},
+        {"name": "quarter", "type": "smallint", "not_null": false, "identity": "", "default": null},
+        {"name": "year", "type": "smallint", "not_null": false, "identity": "", "default": null},
+        {"name": "day_of_week", "type": "smallint", "not_null": false, "identity": "", "default": null},
+        {"name": "is_weekend", "type": "boolean", "not_null": false, "identity": "", "default": null},
+        {"name": "dwh_inserted_at", "type": "timestamp with time zone", "not_null": true, "identity": "", "default": "now()"},
+        {"name": "dwh_updated_at", "type": "timestamp with time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "dwh_job_id", "type": "bigint", "not_null": false, "identity": "", "default": null}
+      ],
+      "primary_key": {"name": "pk_dim_date", "columns": ["date_key"]},
+      "unique": [
+        {"name": "uq_dim_date_full_date", "columns": ["full_date"]}
+      ],
+      "foreign_keys": [
+        {"name": "fk_dim_date_dwh_job_id", "columns": ["dwh_job_id"], "ref_table": "etl.etl_job_log", "ref_columns": ["job_id"]}
+      ],
+      "checks": ["ck_dim_date_unknown_row", "ck_dim_date_min_date"],
+      "indexes": []
+    },
+    {
+      "schema": "dwh", "name": "dim_time", "entity": "time", "expected_rows": 86401,
+      "columns": [
+        {"name": "time_key", "type": "integer", "not_null": true, "identity": "", "default": null},
+        {"name": "full_time", "type": "time(0) without time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "hour", "type": "smallint", "not_null": false, "identity": "", "default": null},
+        {"name": "minute", "type": "smallint", "not_null": false, "identity": "", "default": null},
+        {"name": "second", "type": "smallint", "not_null": false, "identity": "", "default": null},
+        {"name": "dwh_inserted_at", "type": "timestamp with time zone", "not_null": true, "identity": "", "default": "now()"},
+        {"name": "dwh_updated_at", "type": "timestamp with time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "dwh_job_id", "type": "bigint", "not_null": false, "identity": "", "default": null}
+      ],
+      "primary_key": {"name": "pk_dim_time", "columns": ["time_key"]},
+      "unique": [
+        {"name": "uq_dim_time_full_time", "columns": ["full_time"]}
+      ],
+      "foreign_keys": [
+        {"name": "fk_dim_time_dwh_job_id", "columns": ["dwh_job_id"], "ref_table": "etl.etl_job_log", "ref_columns": ["job_id"]}
+      ],
+      "checks": ["ck_dim_time_unknown_row", "ck_dim_time_key_range"],
+      "indexes": []
+    },
+    {
+      "schema": "dwh", "name": "dim_commodity", "entity": "commodity", "expected_rows": 1,
+      "columns": [
+        {"name": "commodity_key", "type": "bigint", "not_null": true, "identity": "d", "default": null},
+        {"name": "commodity_code", "type": "character varying(20)", "not_null": true, "identity": "", "default": null},
+        {"name": "commodity_name_vn", "type": "character varying(500)", "not_null": false, "identity": "", "default": null},
+        {"name": "commodity_name_en", "type": "character varying(500)", "not_null": false, "identity": "", "default": null},
+        {"name": "commodity_group_code", "type": "character varying(20)", "not_null": false, "identity": "", "default": null},
+        {"name": "trading_exchange_code", "type": "character varying(20)", "not_null": false, "identity": "", "default": null},
+        {"name": "venue_code", "type": "character varying(20)", "not_null": false, "identity": "", "default": null},
+        {"name": "currency_code", "type": "character varying(20)", "not_null": false, "identity": "", "default": null},
+        {"name": "trading_unit", "type": "character varying(20)", "not_null": false, "identity": "", "default": null},
+        {"name": "physical_unit", "type": "character varying(20)", "not_null": false, "identity": "", "default": null},
+        {"name": "contract_size", "type": "character varying(50)", "not_null": false, "identity": "", "default": null},
+        {"name": "tick_size", "type": "numeric(20,6)", "not_null": false, "identity": "", "default": null},
+        {"name": "tick_value", "type": "numeric(20,6)", "not_null": false, "identity": "", "default": null},
+        {"name": "trade_lot", "type": "numeric(20,0)", "not_null": false, "identity": "", "default": null},
+        {"name": "status_code", "type": "character varying(1)", "not_null": false, "identity": "", "default": null},
+        {"name": "source_last_change", "type": "timestamp without time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "dwh_inserted_at", "type": "timestamp with time zone", "not_null": true, "identity": "", "default": "now()"},
+        {"name": "dwh_updated_at", "type": "timestamp with time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "dwh_job_id", "type": "bigint", "not_null": false, "identity": "", "default": null}
+      ],
+      "primary_key": {"name": "pk_dim_commodity", "columns": ["commodity_key"]},
+      "unique": [
+        {"name": "uq_dim_commodity_commodity_code", "columns": ["commodity_code"]}
+      ],
+      "foreign_keys": [
+        {"name": "fk_dim_commodity_dwh_job_id", "columns": ["dwh_job_id"], "ref_table": "etl.etl_job_log", "ref_columns": ["job_id"]}
+      ],
+      "checks": [],
+      "indexes": []
+    },
+    {
+      "schema": "dwh", "name": "dim_contract", "entity": "contract", "expected_rows": 1,
+      "columns": [
+        {"name": "contract_key", "type": "bigint", "not_null": true, "identity": "d", "default": null},
+        {"name": "contract_code", "type": "character varying(20)", "not_null": true, "identity": "", "default": null},
+        {"name": "contract_name", "type": "character varying(500)", "not_null": false, "identity": "", "default": null},
+        {"name": "commodity_code", "type": "character varying(20)", "not_null": false, "identity": "", "default": null},
+        {"name": "commodity_key", "type": "bigint", "not_null": true, "identity": "", "default": null},
+        {"name": "expiry_month", "type": "character varying(10)", "not_null": false, "identity": "", "default": null},
+        {"name": "expiry_year", "type": "character varying(10)", "not_null": false, "identity": "", "default": null},
+        {"name": "multiplier", "type": "numeric(10,0)", "not_null": false, "identity": "", "default": null},
+        {"name": "listed_date", "type": "date", "not_null": false, "identity": "", "default": null},
+        {"name": "delisted_date", "type": "date", "not_null": false, "identity": "", "default": null},
+        {"name": "final_settlement_date", "type": "date", "not_null": false, "identity": "", "default": null},
+        {"name": "halt_flag", "type": "character varying(1)", "not_null": false, "identity": "", "default": null},
+        {"name": "status_code", "type": "character varying(1)", "not_null": false, "identity": "", "default": null},
+        {"name": "source_last_change", "type": "timestamp without time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "dwh_inserted_at", "type": "timestamp with time zone", "not_null": true, "identity": "", "default": "now()"},
+        {"name": "dwh_updated_at", "type": "timestamp with time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "dwh_job_id", "type": "bigint", "not_null": false, "identity": "", "default": null}
+      ],
+      "primary_key": {"name": "pk_dim_contract", "columns": ["contract_key"]},
+      "unique": [
+        {"name": "uq_dim_contract_contract_code", "columns": ["contract_code"]}
+      ],
+      "foreign_keys": [
+        {"name": "fk_dim_contract_commodity_key", "columns": ["commodity_key"], "ref_table": "dwh.dim_commodity", "ref_columns": ["commodity_key"]},
+        {"name": "fk_dim_contract_dwh_job_id", "columns": ["dwh_job_id"], "ref_table": "etl.etl_job_log", "ref_columns": ["job_id"]}
+      ],
+      "checks": [],
+      "indexes": [
+        {"name": "ix_dim_contract_commodity_key", "columns": ["commodity_key"], "unique": false, "predicate": null}
+      ]
+    },
+    {
+      "schema": "dwh", "name": "dim_member", "entity": "member", "expected_rows": 1,
+      "columns": [
+        {"name": "member_key", "type": "bigint", "not_null": true, "identity": "d", "default": null},
+        {"name": "member_code", "type": "character varying(10)", "not_null": true, "identity": "", "default": null},
+        {"name": "member_name", "type": "character varying(255)", "not_null": false, "identity": "", "default": null},
+        {"name": "company_name", "type": "character varying(255)", "not_null": false, "identity": "", "default": null},
+        {"name": "status_code", "type": "character varying(1)", "not_null": false, "identity": "", "default": null},
+        {"name": "source_created_at", "type": "timestamp without time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "source_last_change", "type": "timestamp without time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "effective_from", "type": "timestamp without time zone", "not_null": true, "identity": "", "default": null},
+        {"name": "effective_to", "type": "timestamp without time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "is_current", "type": "boolean", "not_null": true, "identity": "", "default": null},
+        {"name": "dwh_inserted_at", "type": "timestamp with time zone", "not_null": true, "identity": "", "default": "now()"},
+        {"name": "dwh_updated_at", "type": "timestamp with time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "dwh_job_id", "type": "bigint", "not_null": false, "identity": "", "default": null}
+      ],
+      "primary_key": {"name": "pk_dim_member", "columns": ["member_key"]},
+      "unique": [
+        {"name": "uq_dim_member_code_effective_from", "columns": ["member_code", "effective_from"]}
+      ],
+      "foreign_keys": [
+        {"name": "fk_dim_member_dwh_job_id", "columns": ["dwh_job_id"], "ref_table": "etl.etl_job_log", "ref_columns": ["job_id"]}
+      ],
+      "checks": ["ck_dim_member_effective_range", "ck_dim_member_current_open"],
+      "indexes": [
+        {"name": "ux_dim_member_current", "columns": ["member_code"], "unique": true, "predicate": "is_current"}
+      ]
+    },
+    {
+      "schema": "dwh", "name": "dim_account", "entity": "account", "expected_rows": 1,
+      "columns": [
+        {"name": "account_key", "type": "bigint", "not_null": true, "identity": "d", "default": null},
+        {"name": "account_no", "type": "character varying(20)", "not_null": true, "identity": "", "default": null},
+        {"name": "custody_code", "type": "character varying(20)", "not_null": false, "identity": "", "default": null},
+        {"name": "member_code", "type": "character varying(100)", "not_null": false, "identity": "", "default": null},
+        {"name": "account_type_code", "type": "character varying(10)", "not_null": false, "identity": "", "default": null},
+        {"name": "trade_segment_code", "type": "character varying(10)", "not_null": false, "identity": "", "default": null},
+        {"name": "status_code", "type": "character varying(10)", "not_null": false, "identity": "", "default": null},
+        {"name": "is_active", "type": "boolean", "not_null": false, "identity": "", "default": null},
+        {"name": "open_date", "type": "date", "not_null": false, "identity": "", "default": null},
+        {"name": "close_date", "type": "date", "not_null": false, "identity": "", "default": null},
+        {"name": "source_last_change", "type": "timestamp without time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "dwh_inserted_at", "type": "timestamp with time zone", "not_null": true, "identity": "", "default": "now()"},
+        {"name": "dwh_updated_at", "type": "timestamp with time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "dwh_job_id", "type": "bigint", "not_null": false, "identity": "", "default": null}
+      ],
+      "primary_key": {"name": "pk_dim_account", "columns": ["account_key"]},
+      "unique": [
+        {"name": "uq_dim_account_account_no", "columns": ["account_no"]}
+      ],
+      "foreign_keys": [
+        {"name": "fk_dim_account_dwh_job_id", "columns": ["dwh_job_id"], "ref_table": "etl.etl_job_log", "ref_columns": ["job_id"]}
+      ],
+      "checks": [],
+      "indexes": [
+        {"name": "ix_dim_account_member_code", "columns": ["member_code"], "unique": false, "predicate": null}
+      ]
+    },
+    {
+      "schema": "dwh", "name": "fact_orders", "entity": "order", "expected_rows": 0,
+      "columns": [
+        {"name": "order_key", "type": "bigint", "not_null": true, "identity": "d", "default": null},
+        {"name": "order_id", "type": "character varying(100)", "not_null": true, "identity": "", "default": null},
+        {"name": "root_order_id", "type": "character varying(100)", "not_null": false, "identity": "", "default": null},
+        {"name": "side_code", "type": "character(1)", "not_null": false, "identity": "", "default": null},
+        {"name": "order_type_code", "type": "character varying(6)", "not_null": false, "identity": "", "default": null},
+        {"name": "status_code", "type": "character(1)", "not_null": false, "identity": "", "default": null},
+        {"name": "sub_status_code", "type": "character varying(6)", "not_null": false, "identity": "", "default": null},
+        {"name": "order_price", "type": "numeric(20,6)", "not_null": false, "identity": "", "default": null},
+        {"name": "order_qty", "type": "numeric(20,0)", "not_null": false, "identity": "", "default": null},
+        {"name": "exec_qty", "type": "numeric(20,0)", "not_null": false, "identity": "", "default": null},
+        {"name": "exec_amount", "type": "numeric(20,6)", "not_null": false, "identity": "", "default": null},
+        {"name": "remain_qty", "type": "numeric(20,0)", "not_null": false, "identity": "", "default": null},
+        {"name": "cancel_qty", "type": "numeric(20,0)", "not_null": false, "identity": "", "default": null},
+        {"name": "fee_amount", "type": "numeric(20,4)", "not_null": false, "identity": "", "default": null},
+        {"name": "source_last_change", "type": "timestamp(6) without time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "trade_date_key", "type": "integer", "not_null": true, "identity": "", "default": null},
+        {"name": "created_date_key", "type": "integer", "not_null": true, "identity": "", "default": null},
+        {"name": "created_time_key", "type": "integer", "not_null": true, "identity": "", "default": null},
+        {"name": "contract_key", "type": "bigint", "not_null": true, "identity": "", "default": null},
+        {"name": "account_key", "type": "bigint", "not_null": true, "identity": "", "default": null},
+        {"name": "member_key", "type": "bigint", "not_null": true, "identity": "", "default": null},
+        {"name": "dwh_inserted_at", "type": "timestamp with time zone", "not_null": true, "identity": "", "default": "now()"},
+        {"name": "dwh_updated_at", "type": "timestamp with time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "dwh_job_id", "type": "bigint", "not_null": false, "identity": "", "default": null}
+      ],
+      "primary_key": {"name": "pk_fact_orders", "columns": ["order_key"]},
+      "unique": [
+        {"name": "uq_fact_orders_order_id", "columns": ["order_id"]}
+      ],
+      "foreign_keys": [
+        {"name": "fk_fact_orders_trade_date_key", "columns": ["trade_date_key"], "ref_table": "dwh.dim_date", "ref_columns": ["date_key"]},
+        {"name": "fk_fact_orders_created_date_key", "columns": ["created_date_key"], "ref_table": "dwh.dim_date", "ref_columns": ["date_key"]},
+        {"name": "fk_fact_orders_created_time_key", "columns": ["created_time_key"], "ref_table": "dwh.dim_time", "ref_columns": ["time_key"]},
+        {"name": "fk_fact_orders_contract_key", "columns": ["contract_key"], "ref_table": "dwh.dim_contract", "ref_columns": ["contract_key"]},
+        {"name": "fk_fact_orders_account_key", "columns": ["account_key"], "ref_table": "dwh.dim_account", "ref_columns": ["account_key"]},
+        {"name": "fk_fact_orders_member_key", "columns": ["member_key"], "ref_table": "dwh.dim_member", "ref_columns": ["member_key"]},
+        {"name": "fk_fact_orders_dwh_job_id", "columns": ["dwh_job_id"], "ref_table": "etl.etl_job_log", "ref_columns": ["job_id"]}
+      ],
+      "checks": [],
+      "indexes": [
+        {"name": "ix_fact_orders_trade_date_key", "columns": ["trade_date_key"], "unique": false, "predicate": null},
+        {"name": "ix_fact_orders_created_date_key", "columns": ["created_date_key"], "unique": false, "predicate": null},
+        {"name": "ix_fact_orders_created_time_key", "columns": ["created_time_key"], "unique": false, "predicate": null},
+        {"name": "ix_fact_orders_contract_key", "columns": ["contract_key"], "unique": false, "predicate": null},
+        {"name": "ix_fact_orders_account_key", "columns": ["account_key"], "unique": false, "predicate": null},
+        {"name": "ix_fact_orders_member_key", "columns": ["member_key"], "unique": false, "predicate": null}
+      ]
+    },
+    {
+      "schema": "dwh", "name": "fact_order_events", "entity": "order_event", "expected_rows": 0,
+      "columns": [
+        {"name": "order_event_key", "type": "bigint", "not_null": true, "identity": "d", "default": null},
+        {"name": "source_event_id", "type": "numeric", "not_null": true, "identity": "", "default": null},
+        {"name": "order_id", "type": "character varying(100)", "not_null": false, "identity": "", "default": null},
+        {"name": "exec_type_code", "type": "character varying(100)", "not_null": false, "identity": "", "default": null},
+        {"name": "order_status_code", "type": "character varying(50)", "not_null": false, "identity": "", "default": null},
+        {"name": "sub_status_code", "type": "character varying(4)", "not_null": false, "identity": "", "default": null},
+        {"name": "side_code", "type": "character varying(10)", "not_null": false, "identity": "", "default": null},
+        {"name": "order_type_code", "type": "character varying(10)", "not_null": false, "identity": "", "default": null},
+        {"name": "order_qty", "type": "numeric(20,4)", "not_null": false, "identity": "", "default": null},
+        {"name": "order_price_text", "type": "character varying(20)", "not_null": false, "identity": "", "default": null},
+        {"name": "exec_price", "type": "numeric(20,4)", "not_null": false, "identity": "", "default": null},
+        {"name": "exec_qty", "type": "numeric(20,4)", "not_null": false, "identity": "", "default": null},
+        {"name": "remain_qty", "type": "numeric(20,4)", "not_null": false, "identity": "", "default": null},
+        {"name": "exec_fee_amount", "type": "numeric(20,4)", "not_null": false, "identity": "", "default": null},
+        {"name": "event_date_key", "type": "integer", "not_null": true, "identity": "", "default": null},
+        {"name": "event_time_key", "type": "integer", "not_null": true, "identity": "", "default": null},
+        {"name": "contract_key", "type": "bigint", "not_null": true, "identity": "", "default": null},
+        {"name": "account_key", "type": "bigint", "not_null": true, "identity": "", "default": null},
+        {"name": "member_key", "type": "bigint", "not_null": true, "identity": "", "default": null},
+        {"name": "dwh_inserted_at", "type": "timestamp with time zone", "not_null": true, "identity": "", "default": "now()"},
+        {"name": "dwh_updated_at", "type": "timestamp with time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "dwh_job_id", "type": "bigint", "not_null": false, "identity": "", "default": null}
+      ],
+      "primary_key": {"name": "pk_fact_order_events", "columns": ["order_event_key"]},
+      "unique": [
+        {"name": "uq_fact_order_events_source_event_id", "columns": ["source_event_id"]}
+      ],
+      "foreign_keys": [
+        {"name": "fk_fact_order_events_event_date_key", "columns": ["event_date_key"], "ref_table": "dwh.dim_date", "ref_columns": ["date_key"]},
+        {"name": "fk_fact_order_events_event_time_key", "columns": ["event_time_key"], "ref_table": "dwh.dim_time", "ref_columns": ["time_key"]},
+        {"name": "fk_fact_order_events_contract_key", "columns": ["contract_key"], "ref_table": "dwh.dim_contract", "ref_columns": ["contract_key"]},
+        {"name": "fk_fact_order_events_account_key", "columns": ["account_key"], "ref_table": "dwh.dim_account", "ref_columns": ["account_key"]},
+        {"name": "fk_fact_order_events_member_key", "columns": ["member_key"], "ref_table": "dwh.dim_member", "ref_columns": ["member_key"]},
+        {"name": "fk_fact_order_events_dwh_job_id", "columns": ["dwh_job_id"], "ref_table": "etl.etl_job_log", "ref_columns": ["job_id"]}
+      ],
+      "checks": [],
+      "indexes": [
+        {"name": "ix_fact_order_events_event_date_key", "columns": ["event_date_key"], "unique": false, "predicate": null},
+        {"name": "ix_fact_order_events_event_time_key", "columns": ["event_time_key"], "unique": false, "predicate": null},
+        {"name": "ix_fact_order_events_contract_key", "columns": ["contract_key"], "unique": false, "predicate": null},
+        {"name": "ix_fact_order_events_account_key", "columns": ["account_key"], "unique": false, "predicate": null},
+        {"name": "ix_fact_order_events_member_key", "columns": ["member_key"], "unique": false, "predicate": null}
+      ]
+    },
+    {
+      "schema": "dwh", "name": "fact_trades", "entity": "trade", "expected_rows": 0,
+      "columns": [
+        {"name": "trade_key", "type": "bigint", "not_null": true, "identity": "d", "default": null},
+        {"name": "trade_id", "type": "character varying(20)", "not_null": true, "identity": "", "default": null},
+        {"name": "order_id", "type": "character varying(20)", "not_null": false, "identity": "", "default": null},
+        {"name": "exec_id", "type": "character varying(500)", "not_null": false, "identity": "", "default": null},
+        {"name": "exchange_exec_id", "type": "character varying(100)", "not_null": false, "identity": "", "default": null},
+        {"name": "side_code", "type": "character varying(2)", "not_null": false, "identity": "", "default": null},
+        {"name": "status_code", "type": "character(1)", "not_null": false, "identity": "", "default": null},
+        {"name": "sub_status_code", "type": "character varying(10)", "not_null": false, "identity": "", "default": null},
+        {"name": "match_price", "type": "numeric(20,6)", "not_null": false, "identity": "", "default": null},
+        {"name": "match_qty", "type": "numeric(20,0)", "not_null": false, "identity": "", "default": null},
+        {"name": "fee_amount", "type": "numeric(30,4)", "not_null": false, "identity": "", "default": null},
+        {"name": "paid_fee_amount", "type": "numeric(20,2)", "not_null": false, "identity": "", "default": null},
+        {"name": "exec_time", "type": "timestamp(6) without time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "source_last_change", "type": "timestamp(6) without time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "trade_date_key", "type": "integer", "not_null": true, "identity": "", "default": null},
+        {"name": "exec_time_key", "type": "integer", "not_null": true, "identity": "", "default": null},
+        {"name": "contract_key", "type": "bigint", "not_null": true, "identity": "", "default": null},
+        {"name": "commodity_key", "type": "bigint", "not_null": true, "identity": "", "default": null},
+        {"name": "account_key", "type": "bigint", "not_null": true, "identity": "", "default": null},
+        {"name": "member_key", "type": "bigint", "not_null": true, "identity": "", "default": null},
+        {"name": "dwh_inserted_at", "type": "timestamp with time zone", "not_null": true, "identity": "", "default": "now()"},
+        {"name": "dwh_updated_at", "type": "timestamp with time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "dwh_job_id", "type": "bigint", "not_null": false, "identity": "", "default": null}
+      ],
+      "primary_key": {"name": "pk_fact_trades", "columns": ["trade_key"]},
+      "unique": [
+        {"name": "uq_fact_trades_trade_id", "columns": ["trade_id"]}
+      ],
+      "foreign_keys": [
+        {"name": "fk_fact_trades_trade_date_key", "columns": ["trade_date_key"], "ref_table": "dwh.dim_date", "ref_columns": ["date_key"]},
+        {"name": "fk_fact_trades_exec_time_key", "columns": ["exec_time_key"], "ref_table": "dwh.dim_time", "ref_columns": ["time_key"]},
+        {"name": "fk_fact_trades_contract_key", "columns": ["contract_key"], "ref_table": "dwh.dim_contract", "ref_columns": ["contract_key"]},
+        {"name": "fk_fact_trades_commodity_key", "columns": ["commodity_key"], "ref_table": "dwh.dim_commodity", "ref_columns": ["commodity_key"]},
+        {"name": "fk_fact_trades_account_key", "columns": ["account_key"], "ref_table": "dwh.dim_account", "ref_columns": ["account_key"]},
+        {"name": "fk_fact_trades_member_key", "columns": ["member_key"], "ref_table": "dwh.dim_member", "ref_columns": ["member_key"]},
+        {"name": "fk_fact_trades_dwh_job_id", "columns": ["dwh_job_id"], "ref_table": "etl.etl_job_log", "ref_columns": ["job_id"]}
+      ],
+      "checks": [],
+      "indexes": [
+        {"name": "ix_fact_trades_trade_date_key", "columns": ["trade_date_key"], "unique": false, "predicate": null},
+        {"name": "ix_fact_trades_exec_time_key", "columns": ["exec_time_key"], "unique": false, "predicate": null},
+        {"name": "ix_fact_trades_contract_key", "columns": ["contract_key"], "unique": false, "predicate": null},
+        {"name": "ix_fact_trades_commodity_key", "columns": ["commodity_key"], "unique": false, "predicate": null},
+        {"name": "ix_fact_trades_account_key", "columns": ["account_key"], "unique": false, "predicate": null},
+        {"name": "ix_fact_trades_member_key", "columns": ["member_key"], "unique": false, "predicate": null}
+      ]
+    },
+    {
+      "schema": "dwh", "name": "fact_daily_trading_summary", "entity": "summary", "expected_rows": 0,
+      "columns": [
+        {"name": "summary_key", "type": "bigint", "not_null": true, "identity": "d", "default": null},
+        {"name": "summary_date_key", "type": "integer", "not_null": true, "identity": "", "default": null},
+        {"name": "contract_key", "type": "bigint", "not_null": true, "identity": "", "default": null},
+        {"name": "member_key", "type": "bigint", "not_null": true, "identity": "", "default": null},
+        {"name": "order_count", "type": "bigint", "not_null": true, "identity": "", "default": null},
+        {"name": "trade_row_count", "type": "bigint", "not_null": true, "identity": "", "default": null},
+        {"name": "buy_match_qty", "type": "numeric", "not_null": true, "identity": "", "default": null},
+        {"name": "sell_match_qty", "type": "numeric", "not_null": true, "identity": "", "default": null},
+        {"name": "dwh_inserted_at", "type": "timestamp with time zone", "not_null": true, "identity": "", "default": "now()"},
+        {"name": "dwh_updated_at", "type": "timestamp with time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "dwh_job_id", "type": "bigint", "not_null": false, "identity": "", "default": null}
+      ],
+      "primary_key": {"name": "pk_fact_daily_trading_summary", "columns": ["summary_key"]},
+      "unique": [
+        {"name": "uq_fact_daily_trading_summary_date_contract_member", "columns": ["summary_date_key", "contract_key", "member_key"]}
+      ],
+      "foreign_keys": [
+        {"name": "fk_fact_daily_trading_summary_summary_date_key", "columns": ["summary_date_key"], "ref_table": "dwh.dim_date", "ref_columns": ["date_key"]},
+        {"name": "fk_fact_daily_trading_summary_contract_key", "columns": ["contract_key"], "ref_table": "dwh.dim_contract", "ref_columns": ["contract_key"]},
+        {"name": "fk_fact_daily_trading_summary_member_key", "columns": ["member_key"], "ref_table": "dwh.dim_member", "ref_columns": ["member_key"]},
+        {"name": "fk_fact_daily_trading_summary_dwh_job_id", "columns": ["dwh_job_id"], "ref_table": "etl.etl_job_log", "ref_columns": ["job_id"]}
+      ],
+      "checks": ["ck_fact_daily_trading_summary_counts"],
+      "indexes": [
+        {"name": "ix_fact_daily_trading_summary_contract_key", "columns": ["contract_key"], "unique": false, "predicate": null},
+        {"name": "ix_fact_daily_trading_summary_member_key", "columns": ["member_key"], "unique": false, "predicate": null}
+      ]
+    },
+    {
+      "schema": "etl", "name": "etl_job_log", "entity": "job", "expected_rows": 0,
+      "columns": [
+        {"name": "job_id", "type": "bigint", "not_null": true, "identity": "d", "default": null},
+        {"name": "job_name", "type": "character varying(100)", "not_null": true, "identity": "", "default": null},
+        {"name": "start_time", "type": "timestamp with time zone", "not_null": true, "identity": "", "default": "now()"},
+        {"name": "end_time", "type": "timestamp with time zone", "not_null": false, "identity": "", "default": null},
+        {"name": "status", "type": "character varying(20)", "not_null": true, "identity": "", "default": null},
+        {"name": "rows_extracted", "type": "bigint", "not_null": false, "identity": "", "default": null},
+        {"name": "rows_loaded", "type": "bigint", "not_null": false, "identity": "", "default": null},
+        {"name": "error_message", "type": "text", "not_null": false, "identity": "", "default": null}
+      ],
+      "primary_key": {"name": "pk_etl_job_log", "columns": ["job_id"]},
+      "unique": [],
+      "foreign_keys": [],
+      "checks": ["ck_etl_job_log_status", "ck_etl_job_log_rows", "ck_etl_job_log_time"],
+      "indexes": []
+    },
+    {
+      "schema": "etl", "name": "etl_watermark", "entity": "watermark", "expected_rows": 0,
+      "columns": [
+        {"name": "table_name", "type": "character varying(128)", "not_null": true, "identity": "", "default": null},
+        {"name": "watermark_column", "type": "character varying(128)", "not_null": true, "identity": "", "default": null},
+        {"name": "last_watermark_value", "type": "text", "not_null": false, "identity": "", "default": null},
+        {"name": "last_watermark_type", "type": "character varying(20)", "not_null": true, "identity": "", "default": null},
+        {"name": "updated_at", "type": "timestamp with time zone", "not_null": true, "identity": "", "default": "now()"}
+      ],
+      "primary_key": {"name": "pk_etl_watermark", "columns": ["table_name"]},
+      "unique": [],
+      "foreign_keys": [],
+      "checks": ["ck_etl_watermark_type"],
+      "indexes": []
+    },
+    {
+      "schema": "etl", "name": "data_quality_log", "entity": "data_quality", "expected_rows": 0,
+      "columns": [
+        {"name": "dq_id", "type": "bigint", "not_null": true, "identity": "d", "default": null},
+        {"name": "job_id", "type": "bigint", "not_null": true, "identity": "", "default": null},
+        {"name": "table_name", "type": "character varying(128)", "not_null": true, "identity": "", "default": null},
+        {"name": "record_key", "type": "character varying(500)", "not_null": false, "identity": "", "default": null},
+        {"name": "rule_code", "type": "character varying(50)", "not_null": true, "identity": "", "default": null},
+        {"name": "message", "type": "text", "not_null": true, "identity": "", "default": null},
+        {"name": "detected_at", "type": "timestamp with time zone", "not_null": true, "identity": "", "default": "now()"}
+      ],
+      "primary_key": {"name": "pk_data_quality_log", "columns": ["dq_id"]},
+      "unique": [],
+      "foreign_keys": [
+        {"name": "fk_data_quality_log_job_id", "columns": ["job_id"], "ref_table": "etl.etl_job_log", "ref_columns": ["job_id"]}
+      ],
+      "checks": [],
+      "indexes": [
+        {"name": "ix_data_quality_log_job_id", "columns": ["job_id"], "unique": false, "predicate": null}
+      ]
+    }
+  ]
+}

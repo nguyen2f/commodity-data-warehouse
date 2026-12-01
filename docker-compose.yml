@@ -1,0 +1,35 @@
+# Compose_File cho DWH target (Phase 2 chỉ phân tích file này như YAML, chưa chạy).
+# Giá trị thật của các biến ${...} chỉ điền trong .env; .env.example có placeholder <...>.
+# Mọi cổng chỉ ánh xạ trên địa chỉ loopback của máy chủ.
+name: commodity-dwh
+services:
+  postgres_dwh:
+    image: postgres:16.6-bookworm
+    environment:
+      POSTGRES_DB: ${DWH_DB_NAME}
+      POSTGRES_USER: ${DWH_DB_USER}
+      POSTGRES_PASSWORD: ${DWH_DB_PASSWORD}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_dwh_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  pgadmin:
+    image: dpage/pgadmin4:8.14
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD}
+    ports:
+      - "127.0.0.1:5050:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    depends_on:
+      postgres_dwh:
+        condition: service_healthy
+volumes:
+  postgres_dwh_data:
+  pgadmin_data:
