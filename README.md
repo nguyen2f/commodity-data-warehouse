@@ -220,6 +220,22 @@ Các file sau chứa tên nguồn hoặc kết quả chạy và bị `.gitignore
 Tool kiểm tra trạng thái này bằng các lệnh git chỉ đọc (`git status`, `git ls-files`, `git check-ignore`).
 Data_Engineer tự quyết định chạy lên database thật, commit và push.
 
+### Bắt cập nhật muộn (chế độ CAPTURE)
+
+Lệnh `run` dùng chế độ trích xuất `CAPTURE` cho bảng có watermark khi bảng đó có cột ngày nghiệp vụ hoặc cột thời điểm cập nhật trong Extract_Plan.
+Chế độ này đọc lại dòng mới theo watermark, dòng có ngày nghiệp vụ trong Lookback_Window và dòng có thời điểm cập nhật sau Change_Watermark, nên bắt được dòng nguồn bị sửa sau lần nạp trước.
+Bảng không có cả hai cột vẫn chạy `INCREMENTAL` như cũ.
+
+```powershell
+# Chạy ETL tăng dần với Lookback_Window N ngày (mặc định 7, cho phép 0..90; giá trị sai trả mã thoát 2)
+uv run --no-project --python 3.12 --with pgserver==0.1.4 --with psycopg2-binary==2.9.10 python -B -m etl_pipeline run --lookback-days 7
+```
+
+- Change_Watermark mỗi bảng lưu trong `etl.etl_change_watermark` (Migration_File `warehouse/migrations/008_create_change_watermark.sql`), ghi cùng transaction với watermark chính và chỉ tiến.
+- `backfill` không đổi watermark chính hay Change_Watermark.
+- Checkpoint_Report_P3 (Local_Only_Artifact) ghi Capture_Policy, chế độ đã dùng và Change_Watermark của từng bảng.
+- `warehouse/migrations/009_widen_source_key_columns.sql` nới `dwh.fact_trades.order_id` lên `character varying(100)` (bằng `dwh.fact_orders.order_id`) vì nguồn đã nới cột mã lệnh; Mapping_Checker của Phase 2 chấp nhận cột `character varying` của DWH rộng hơn nguồn.
+
 ## Phân tích và Power BI (Phase 4)
 
 Analytics_Tool (`analytics/dwh_analytics`) tạo schema `mart` với các Analytics_View tính sẵn KPI (`warehouse/migrations/007_create_analytics_views.sql`), đối soát mọi view với một mô hình Python độc lập tính từ bảng Fact, và sinh mẫu Power BI cùng một mockup dashboard tĩnh.
