@@ -109,6 +109,7 @@ PHASE4_COMMITTABLE: tuple[str, ...] = (
     "analytics/powerbi/connection_template.pq",
     "analytics/powerbi/measures.dax",
     "analytics/powerbi/README.md",
+    "analytics/DASHBOARD.md",
     "warehouse/migrations/007_create_analytics_views.sql",
     "warehouse/tests/unit/test_migration_set.py",
     "warehouse/tests/unit/test_appenders.py",
@@ -122,6 +123,7 @@ PHASE4_COMMITTABLE: tuple[str, ...] = (
 #: Local_Only_Artifact do Analytics_Tool sinh (đường dẫn tương đối Git_Repo).
 LOCAL_ARTIFACTS: tuple[tuple[str, str], ...] = (
     ("Dashboard_Mockup", "analytics/local/mockup/index.html"),
+    ("Dashboard_HTML", "analytics/local/dashboard/index.html"),
     ("Local_Power_BI_Guide", "docs/POWER_BI_GUIDE.md"),
     ("KPI_Results_File", "analytics/local/kpi_results.json"),
     ("Reconciliation_File", "analytics/local/reconciliation.json"),

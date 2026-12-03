@@ -1,7 +1,7 @@
 """Property 5: Analytics_View bằng KPI_Reference trên dữ liệu tổng hợp (kiểm theo mô hình).
 
 Chạy trên fixture ``throwaway_pg`` (Embedded_PG tạm trong ``tmp_path``, scope module); không bao giờ
-kết nối Persistent_DWH hay CCP_DB. Fixture ``model_conn`` áp dụng Migration_Set ``001``–``007`` một
+kết nối Persistent_DWH hay CCP_DB. Fixture ``model_conn`` áp dụng Migration_Set ``001``–``009`` một
 lần rồi giữ một kết nối (không autocommit) cho mọi ví dụ.
 
 Mỗi ví dụ:
@@ -78,12 +78,12 @@ def _count(conn: Any, table: str) -> int:
 
 @pytest.fixture(scope="module")
 def model_conn(throwaway_pg: Any, reused: Any, vm: ViewManifest) -> Iterator[Any]:
-    """Kết nối tới Throwaway_PG đã áp dụng ``001``–``007``; Fact rỗng; không autocommit."""
+    """Kết nối tới Throwaway_PG đã áp dụng ``001``–``009``; Fact rỗng; không autocommit."""
     setup = throwaway_pg.connect()
     try:
         result = reused.apply_migrations(setup, MIGRATIONS_DIR)
         assert result.ok, [(f.name, f.status) for f in result.files]
-        assert [int(f.name[:3]) for f in result.files] == [1, 2, 3, 4, 5, 6, 7]
+        assert [int(f.name[:3]) for f in result.files] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
         assert reused.verify_schema(setup, MANIFEST_PATH) == []
     finally:
         setup.close()

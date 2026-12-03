@@ -65,6 +65,7 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "git: gọi git thật trên repo tạm trong tmp_path; không chạm Git_Repo thật",
     )
+    config.addinivalue_line("markers", "node: cần node trên PATH")
 
 
 # ---------------------------------------------------------------------------

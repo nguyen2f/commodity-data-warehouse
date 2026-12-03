@@ -6,7 +6,8 @@ Requirements 3.1, 3.2, 3.4, 3.7, 13.2. Chỉ phân tích tĩnh, không kết n�
 - Mọi câu lệnh thuộc đúng 4 loại cho phép, theo thứ tự: ``CREATE SCHEMA IF NOT EXISTS mart``,
   ``COMMENT ON SCHEMA mart``, rồi mỗi view của View_Manifest ``CREATE OR REPLACE VIEW mart.<v>``
   ngay sau đó ``COMMENT ON VIEW mart.<v>``.
-- ``load_migration_set`` thấy 7 file ``001``–``007`` theo thứ tự.
+- ``load_migration_set`` thấy 9 file ``001``–``009`` theo thứ tự; View_Migration là file có tên
+  ``VIEW_MIGRATION_NAME``.
 - Tên schema nguồn, ``<bảng nguồn>.<cột>`` và giá trị mã (đọc lúc chạy từ Phase1_Snapshot) không
   xuất hiện; thiếu Phase1_Snapshot thì bỏ qua. Thông báo lỗi chỉ ghi số dòng và loại.
 """
@@ -25,7 +26,7 @@ from dwh_analytics.reuse import reused
 from dwh_analytics.view_lint import dwh_tables_from_manifest, lint_views
 from dwh_analytics.view_manifest import load_view_manifest
 
-EXPECTED_NUMBERS = [1, 2, 3, 4, 5, 6, 7]
+EXPECTED_NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8, 9]
 MART = "mart"
 
 
@@ -149,13 +150,14 @@ def test_view_bodies_reference_only_qualified_relations() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_load_migration_set_sees_seven_files_in_order() -> None:
+def test_load_migration_set_sees_eight_files_in_order() -> None:
     mset = reused().load_migration_set(MIGRATIONS_DIR)
     assert mset.ok, [(v.code, v.name, v.detail) for v in mset.violations]
     assert [f.number for f in mset.files] == EXPECTED_NUMBERS
     assert [f.name for f in mset.files] == sorted(f.name for f in mset.files)
-    assert mset.files[-1].name == VIEW_MIGRATION_NAME
-    assert mset.files[-1].sql == _sql()
+    view_files = [f for f in mset.files if f.name == VIEW_MIGRATION_NAME]
+    assert len(view_files) == 1
+    assert view_files[0].sql == _sql()
 
 
 # ---------------------------------------------------------------------------

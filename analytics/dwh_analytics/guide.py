@@ -26,6 +26,8 @@ from .models import Endpoint
 from .view_manifest import ViewManifest
 
 __all__ = [
+    "DASHBOARD_HTML",
+    "DASHBOARD_README",
     "POWER_BI_README",
     "dwh_server_value",
     "render_local_guide",
@@ -34,6 +36,9 @@ __all__ = [
 
 #: Đường dẫn (tương đối Git_Repo) tới Power_BI_Guide Committable.
 POWER_BI_README = "analytics/powerbi/README.md"
+#: Đường dẫn (tương đối Git_Repo) tới Dashboard_HTML (Local_Only_Artifact) và hướng dẫn của nó.
+DASHBOARD_HTML = "analytics/local/dashboard/index.html"
+DASHBOARD_README = "analytics/DASHBOARD.md"
 
 _OVERVIEW = "v_powerbi_trading_overview"
 _MARKET_SHARE = "v_member_market_share"
@@ -299,6 +304,13 @@ def render_local_guide(endpoint: Endpoint, kpi_summary: Mapping[str, Any], vm: V
         "",
         "Khối lượng khớp của lệnh (Order_Basis) và Tổng khối lượng khớp (Trade_Basis) đến từ hai bảng"
         " khác nhau nên không bằng nhau và không đối soát chéo (PA4-08).",
+        "",
+        "## 4. Dashboard HTML cục bộ",
+        "",
+        f"- Dashboard tương tác không cần Power BI: `{DASHBOARD_HTML}` (Local_Only_Artifact, không commit).",
+        "- Mở bằng double-click trong trình duyệt, hoặc chạy `python -B -m dwh_analytics dashboard --open`.",
+        "- File được sinh lại ở mỗi lần chạy `dwh_analytics run` (bước `analytics` của `daily_chain`).",
+        f"- Hướng dẫn đầy đủ (tab, bộ lọc, xuất CSV, banner, giới hạn) nằm ở `{DASHBOARD_README}`.",
         "",
     ]
     return "\n".join(lines)

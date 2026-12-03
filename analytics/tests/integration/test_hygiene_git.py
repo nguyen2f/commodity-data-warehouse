@@ -365,8 +365,9 @@ def test_clean_repo_has_no_findings_and_local_only_ignored(tmp_repo: TmpRepo, re
     assert result.findings == ()
     assert result.appended == ()
     assert result.ignored_ok is True
-    # git check-ignore xác nhận cả 5 Local_Only_Artifact bắt buộc bị bỏ qua (Req 13.4).
-    assert len(REQUIRED_IGNORED) == 5
+    # git check-ignore xác nhận cả 6 Local_Only_Artifact bắt buộc bị bỏ qua (Req 13.4; Dashboard_HTML Req 13.2).
+    assert len(REQUIRED_IGNORED) == 6
+    assert "analytics/local/dashboard/index.html" in REQUIRED_IGNORED
     assert _check_ignored(tmp_repo, reused, REQUIRED_IGNORED) == set(REQUIRED_IGNORED)
     # File local-only đang tồn tại không hiện trong danh sách Committable.
     assert _check_ignored(tmp_repo, reused, (KPI_RESULTS, LOCAL_GUIDE, ".env")) == {KPI_RESULTS, LOCAL_GUIDE, ".env"}
@@ -507,7 +508,7 @@ def test_not_appended_reports_not_ignored_and_local_only_visible(
     result = _run(repo, reused, apply_append=False)
 
     analytics_local = {p for p in REQUIRED_IGNORED if p.startswith(GITIGNORE_PATTERN)}
-    assert len(analytics_local) == 4
+    assert len(analytics_local) == 5
     assert _triples(result) == {
         *((p, None, "NOT_IGNORED") for p in analytics_local),
         (KPI_RESULTS, None, "LOCAL_ONLY_VISIBLE"),

@@ -29,6 +29,7 @@ from typing import Any
 
 import pytest
 
+from dwh_analytics import dashboard as dashboard_mod
 from dwh_analytics import mockup, paths
 from dwh_analytics.__main__ import COMMANDS, RUN_STEPS, Deps, main
 from dwh_analytics.local_dwh import DwhStartFailed, LocalDwhDeps, mart_apply_to_dict
@@ -327,8 +328,11 @@ class Harness:
             "checkpoint": local / "checkpoint_report_p4.md",
             "log": local / "run.log",
             "mockup": local / "mockup",
+            "dashboard": local / "dashboard",
+            "source_recon": tmp_path / "ops" / "local" / "source_reconciliation.json",
             "guide": tmp_path / "docs" / "POWER_BI_GUIDE.md",
         }
+        self.opened: list[Path] = []
 
     # --- fake ---
 
@@ -387,6 +391,17 @@ class Harness:
         self._record("write_mockup")
         return mockup.write_mockup(html, out_dir)
 
+    def write_dashboard(self, html: str, out_dir: Path) -> Path:
+        self._record("write_dashboard")
+        assert Path(out_dir) == self.paths["dashboard"]
+        return dashboard_mod.write_dashboard(html, out_dir)
+
+    def open_file(self, path: Path) -> bool:
+        """Hàm mở giả: không bao giờ mở trình duyệt."""
+        self._record("open_file")
+        self.opened.append(Path(path))
+        return True
+
     def deps(self) -> Deps:
         p = self.paths
         env = self.env
@@ -415,6 +430,10 @@ class Harness:
             load_snapshot=lambda _p: None,
             side_labels=self.side_labels,
             write_mockup=self.write_mockup,
+            dashboard_dir=p["dashboard"],
+            source_recon_path=p["source_recon"],
+            write_dashboard=self.write_dashboard,
+            open_file=self.open_file,
             now=lambda: FIXED_NOW,
         )
 
@@ -445,6 +464,7 @@ _REAL_LOCAL_OUTPUTS = (
     paths.CHECKPOINT_P4_PATH,
     paths.RUN_LOG_PATH,
     paths.MOCKUP_PATH,
+    paths.DASHBOARD_PATH,
     paths.LOCAL_GUIDE_PATH,
 )
 
@@ -471,10 +491,18 @@ def test_run_executes_steps_in_order_and_writes_only_in_tmp(tmp_path: Path) -> N
         "reconcile",
         "side_labels",
         "write_mockup",
+        "side_labels",
+        "write_dashboard",
         "open_read_only",
         "endpoint",
         "run_hygiene",
     ]
+    assert list(RUN_STEPS) == [
+        "lint", "mart-apply", "reconcile", "mockup", "dashboard", "guide", "hygiene", "report",
+    ]
+    # run không bao giờ mở Dashboard_HTML (Req 11.5).
+    assert "open_file" not in h.calls and h.opened == []
+    assert (h.paths["dashboard"] / dashboard_mod.DASHBOARD_FILE_NAME).is_file()
     # Bước hygiene append; report dùng lại kết quả, không quét lại.
     assert [k["apply_append"] for k in h.hygiene_kwargs] == [True]
     assert h.hygiene_kwargs[0]["reused"] is not None and h.hygiene_kwargs[0]["environ"] == {}

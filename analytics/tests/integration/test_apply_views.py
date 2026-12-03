@@ -4,7 +4,8 @@ Chạy trên fixture ``throwaway_pg`` (Embedded_PG tạm trong ``tmp_path``, sco
 kết nối Persistent_DWH hay CCP_DB. Các test trong module dùng chung một server và chạy theo thứ tự
 khai báo; fixture ``first_apply`` (scope module) giữ kết quả và catalog view của lần áp dụng đầu.
 
-- Lần áp dụng đầu: 7 Migration_File ``APPLIED`` theo thứ tự ``NNN``; ``verify_schema`` của Phase 3
+- Lần áp dụng đầu: 9 Migration_File ``001``–``009`` ``APPLIED`` theo thứ tự ``NNN``; View_Migration là
+  file có tên ``vm.migration``; ``verify_schema`` của Phase 3
   rỗng (Req 9.3); catalog view (``relkind = 'v'``) khớp View_Manifest (Req 9.2).
 - Lần áp dụng hai: vẫn ``APPLIED``, catalog view không đổi (Req 3.6).
 - ``mart.v_calendar`` có ``calendar_model.EXPECTED_DATE_TABLE_ROWS`` dòng (3652 ngày + dòng ``-1``),
@@ -88,16 +89,17 @@ def first_apply(throwaway_pg: Any, reused: Any, vm: ViewManifest) -> dict[str, A
     return {"result": result, "schema_diff": schema_diff, "catalog": catalog}
 
 
-def test_first_apply_applies_seven_files_and_matches_manifests(
+def test_first_apply_applies_nine_files_and_matches_manifests(
     first_apply: dict[str, Any], vm: ViewManifest
 ) -> None:
     result = first_apply["result"]
     names = [f.name for f in result.files]
-    assert len(names) == 7, names
+    assert len(names) == 9, names
     assert names == _expected_files()
-    assert names[-1] == VIEW_MIGRATION_NAME == vm.migration
-    assert [int(n[:3]) for n in names] == [1, 2, 3, 4, 5, 6, 7]
-    assert [f.status for f in result.files] == ["APPLIED"] * 7
+    assert VIEW_MIGRATION_NAME == vm.migration
+    assert names.count(vm.migration) == 1
+    assert [int(n[:3]) for n in names] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert [f.status for f in result.files] == ["APPLIED"] * 9
     assert result.ok
 
     # Req 9.3: Schema_Manifest (dwh, etl) không đổi khi thêm View_Migration.
@@ -137,7 +139,7 @@ def test_second_apply_is_idempotent(
     finally:
         conn.close()
     assert [f.name for f in second.files] == _expected_files()
-    assert [f.status for f in second.files] == ["APPLIED"] * 7
+    assert [f.status for f in second.files] == ["APPLIED"] * 9
     assert second.ok
     assert schema_diff == []
     # Req 3.6: cùng tập view, cùng cột và kiểu như sau lần áp dụng đầu.

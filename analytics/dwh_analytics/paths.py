@@ -12,8 +12,12 @@ __all__ = [
     "ANALYTICS_DIR",
     "ANALYTICS_LOCAL_DIR",
     "ANALYTICS_PACKAGE_DIR",
+    "ASSETS_DIR",
     "CHECKPOINT_P4_PATH",
     "CONFIRMED_MEANINGS_PATH",
+    "DASHBOARD_DIR",
+    "DASHBOARD_PATH",
+    "DASHBOARD_REPORT_PATH",
     "DISCOVERY_DIR",
     "DISCOVERY_OUTPUT_DIR",
     "DOCS_DIR",
@@ -26,6 +30,7 @@ __all__ = [
     "MIGRATIONS_DIR",
     "MOCKUP_DIR",
     "MOCKUP_PATH",
+    "OPS_SOURCE_RECON_PATH",
     "PERSISTENT_DWH_DIR",
     "POWERBI_DIR",
     "RECONCILIATION_PATH",
@@ -59,6 +64,13 @@ MART_APPLY_PATH: Path = ANALYTICS_LOCAL_DIR / "mart_apply.json"
 CHECKPOINT_P4_PATH: Path = ANALYTICS_LOCAL_DIR / "checkpoint_report_p4.md"
 RUN_LOG_PATH: Path = ANALYTICS_LOCAL_DIR / "run.log"
 
+# Dashboard HTML cục bộ (dwh-html-dashboard): Dashboard_HTML và Dashboard_Report là Local_Only_Artifact
+DASHBOARD_DIR: Path = ANALYTICS_LOCAL_DIR / "dashboard"
+DASHBOARD_PATH: Path = DASHBOARD_DIR / "index.html"
+DASHBOARD_REPORT_PATH: Path = ANALYTICS_LOCAL_DIR / "dashboard_checkpoint.md"
+# Tài sản JS/CSS nhúng nội tuyến (Committable)
+ASSETS_DIR: Path = ANALYTICS_PACKAGE_DIR / "assets"
+
 # Local_Power_BI_Guide (bị .gitignore bỏ qua qua mẫu ``docs/*.md``)
 DOCS_DIR: Path = REPO_ROOT / "docs"
 LOCAL_GUIDE_PATH: Path = DOCS_DIR / "POWER_BI_GUIDE.md"
@@ -84,3 +96,6 @@ PERSISTENT_DWH_DIR: Path = WAREHOUSE_LOCAL_DIR / "dwh_pg"
 
 # Phase 3 (chỉ import)
 ETL_DIR: Path = REPO_ROOT / "etl"
+
+# Source_Reconciliation_File của Phase 5 (chỉ đọc, tùy chọn; không import dwh_ops - PA-HD-10, D14)
+OPS_SOURCE_RECON_PATH: Path = REPO_ROOT / "ops" / "local" / "source_reconciliation.json"

@@ -163,3 +163,12 @@ Các thành phần của kế hoạch gốc dưới đây không xây vì DWH kh
 | Lỗi liên quan SSL hoặc mã hóa | Bỏ chọn Encrypt connections như mục 1 bước 5 |
 | Không thấy schema `mart` | Chạy `mart-apply` (mục 1) |
 | Số liệu khác `docs/POWER_BI_GUIDE.md` | Refresh báo cáo; kiểm `analytics/local/reconciliation.json` có 6 view `MATCHED` |
+
+## 9. Xem báo cáo không cần Power BI
+
+Khi máy không có Power BI Desktop hoặc không có license, xem báo cáo bằng Dashboard_HTML: file
+`analytics/local/dashboard/index.html` mở bằng trình duyệt, không cần server hay mạng. Dashboard có cùng
+3 trang như mục 5 và dùng cùng cơ sở tính KPI như mục 6, đọc dữ liệu đã đối soát của Phase 4. File được
+sinh lại mỗi lần chạy `dwh_analytics run` hoặc `dwh_analytics dashboard`.
+
+Cách mở, làm mới, bộ lọc, xuất CSV và giới hạn: xem `analytics/DASHBOARD.md`.

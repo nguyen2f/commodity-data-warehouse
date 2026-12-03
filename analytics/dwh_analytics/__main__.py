@@ -9,10 +9,13 @@ Lệnh:
 - ``reconcile``: phiên read-only, so mọi Analytics_View với KPI_Reference; ghi KPI_Results_File và
   Reconciliation_File.
 - ``mockup``: Dashboard_Mockup từ KPI_Results_File (không kết nối database).
+- ``dashboard [--open]``: Dashboard_HTML tương tác ``analytics/local/dashboard/index.html`` từ
+  KPI_Results_File, Reconciliation_File, Source_Reconciliation_File (tùy chọn) và nhãn Mua/Bán; không
+  kết nối database. ``--open`` mở file bằng ứng dụng mặc định sau khi ghi (chỉ lệnh này; ``run`` không mở).
 - ``guide``: Local_Power_BI_Guide ``docs/POWER_BI_GUIDE.md`` (endpoint đọc qua phiên read-only).
 - ``hygiene [--no-append]``: append ``.gitignore``/``README.md`` còn thiếu rồi quét vệ sinh công bố.
 - ``report``: Checkpoint_Report_P4 từ các file local (hygiene quét lại, không append).
-- ``run``: lint → mart-apply → reconcile → mockup → guide → hygiene → report. Dừng ở bước lỗi, trừ
+- ``run``: lint → mart-apply → reconcile → mockup → dashboard → guide → hygiene → report. Dừng ở bước lỗi, trừ
   đối soát ``MISMATCHED`` và hygiene có finding: các bước sau vẫn chạy để có báo cáo.
 
 ``refuse_external`` chạy trước mọi lệnh kết nối (Req 1.3). Persistent_DWH không bị dừng sau lệnh
@@ -40,14 +43,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import dashboard as dashboard_mod
 from . import hygiene_p4, local_dwh, mockup
 from . import reconcile as reconcile_mod
+from .dashboard_data import build_dashboard_data
+from .dashboard_html import load_assets, render_dashboard
 from .guide import render_local_guide, summarize_kpis
 from .local_dwh import DwhStartFailed, LocalDwhDeps, Refused, mart_apply_to_dict, read_env, refuse_external, safe_message
 from .models import HygieneResult
 from .paths import (
+    ASSETS_DIR,
     CHECKPOINT_P4_PATH,
     CONFIRMED_MEANINGS_PATH,
+    DASHBOARD_DIR,
     ENV_PATH,
     KPI_RESULTS_PATH,
     LOCAL_GUIDE_PATH,
@@ -55,6 +63,7 @@ from .paths import (
     MART_APPLY_PATH,
     MIGRATIONS_DIR,
     MOCKUP_DIR,
+    OPS_SOURCE_RECON_PATH,
     POWERBI_DIR,
     RECONCILIATION_PATH,
     REPO_ROOT,
@@ -95,7 +104,16 @@ __all__ = [
 ]
 
 #: Thứ tự các bước của lệnh ``run``.
-RUN_STEPS: tuple[str, ...] = ("lint", "mart-apply", "reconcile", "mockup", "guide", "hygiene", "report")
+RUN_STEPS: tuple[str, ...] = (
+    "lint",
+    "mart-apply",
+    "reconcile",
+    "mockup",
+    "dashboard",
+    "guide",
+    "hygiene",
+    "report",
+)
 COMMANDS: tuple[str, ...] = RUN_STEPS + ("run",)
 
 Out = Callable[[str], object]
@@ -155,6 +173,11 @@ class Deps:
     load_snapshot: Callable[[Path], Any] = hygiene_p4.load_snapshot
     side_labels: Callable[[Any, Any, Any], tuple[str, str]] = mockup.side_labels
     write_mockup: Callable[[str, Path], Path] = mockup.write_mockup
+    dashboard_dir: Path = DASHBOARD_DIR
+    source_recon_path: Path = OPS_SOURCE_RECON_PATH
+    assets_dir: Path = ASSETS_DIR
+    write_dashboard: Callable[[str, Path], Path] = dashboard_mod.write_dashboard
+    open_file: Callable[[Path], bool] = dashboard_mod.default_open
     git_runner: Any = None
     reused: Callable[[], Any] = _default_reused
     write_text: Callable[[Path, str], None] = reconcile_mod.write_text_file
@@ -417,6 +440,61 @@ def _step_mockup(s: _Session) -> int:
     return EXIT_OK
 
 
+def _read_source_recon(s: _Session) -> Mapping[str, Any] | None:
+    """Source_Reconciliation_File (tùy chọn, PA-HD-10): không có → ``None``; có nhưng không đọc được → ``{}``.
+
+    ``{}`` không có ``tables`` nên ``summarize_source_recon`` trả ``UNREADABLE``. Không import ``dwh_ops`` (D14).
+    """
+    path = Path(s.deps.source_recon_path)
+    if not path.is_file():
+        return None
+    doc = s.read_json(path)
+    return doc if isinstance(doc, Mapping) else {}
+
+
+def _step_dashboard(s: _Session, open_after: bool = False) -> int:
+    """Sinh Dashboard_HTML từ file cục bộ; không kết nối database (Req 1.2, 11). ``open_after`` chỉ cho ``dashboard --open``."""
+    d = s.deps
+    kpi = s.kpi_doc if s.kpi_doc is not None else s.require_json(d.kpi_results_path, "reconcile")
+    recon = s.recon_doc if s.recon_doc is not None else s.read_json(d.reconciliation_path)
+    labels = tuple(
+        d.side_labels(
+            s.read_json(d.confirmed_meanings_path), s.read_json(d.source_mapping_path), s.read_json(d.manifest_path)
+        )
+    )
+    if labels == mockup.COLUMN_SIDE_LABELS:
+        s.log("dashboard: không xác định được mã Mua/Bán; nhãn dùng tên cột")
+    data = build_dashboard_data(
+        kpi,
+        labels,
+        recon if isinstance(recon, Mapping) else None,
+        _read_source_recon(s),
+        generated_at=d.now().astimezone(),
+    )
+    html = render_dashboard(data, load_assets(d.assets_dir))
+    path = Path(d.write_dashboard(html, d.dashboard_dir))
+    size = len(html.replace("\r\n", "\n").encode("utf-8"))
+    s.say(f"Đã ghi Dashboard_HTML: {s.rel(path)} ({size} byte)")
+    for item in data.get("truncation") or ():
+        s.say(
+            f"  cảnh báo: dữ liệu đã cắt bớt: {item.get('dataset')} nhúng {item.get('embedded')}/{item.get('total')}"
+            " dòng mới nhất"
+        )
+    for code in data.get("warnings") or ():
+        s.say(f"  cảnh báo: {code}")
+    if open_after:
+        try:
+            opened = d.open_file(path)
+        except Exception as exc:  # noqa: BLE001 - file đã ghi vẫn giữ; chỉ báo tên lớp lỗi
+            s.say(f"Không mở được Dashboard_HTML ({type(exc).__name__}); mở file bằng trình duyệt")
+        else:
+            if opened:
+                s.say("Đã mở Dashboard_HTML bằng ứng dụng mặc định")
+            else:
+                s.say("Hệ điều hành không hỗ trợ mở tự động; mở file bằng trình duyệt")
+    return EXIT_OK
+
+
 def _step_guide(s: _Session) -> int:
     d = s.deps
     kpi = s.kpi_doc if s.kpi_doc is not None else s.require_json(d.kpi_results_path, "reconcile")
@@ -544,6 +622,7 @@ _STEP_FUNCS: dict[str, Callable[[_Session], int]] = {
     "mart-apply": _step_mart_apply,
     "reconcile": _step_reconcile,
     "mockup": _step_mockup,
+    "dashboard": _step_dashboard,
     "guide": _step_guide,
     "hygiene": _step_hygiene,
     "report": _step_report,
@@ -572,8 +651,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m dwh_analytics",
         description=(
-            "Analytics_Tool Phase 4: Analytics_View (schema mart), đối soát KPI read-only, mẫu Power BI và"
-            " Dashboard_Mockup. Chỉ kết nối DWH cục bộ (Persistent_DWH, loopback); không kết nối CCP_DB."
+            "Analytics_Tool Phase 4: Analytics_View (schema mart), đối soát KPI read-only, mẫu Power BI,"
+            " Dashboard_Mockup và Dashboard_HTML. Chỉ kết nối DWH cục bộ (Persistent_DWH, loopback); không kết nối CCP_DB."
         ),
     )
     sub = parser.add_subparsers(dest="command", metavar="<lệnh>")
@@ -582,11 +661,21 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("mart-apply", help="áp dụng Migration_Set (gồm 007) lên Persistent_DWH; số dòng phải không đổi")
     sub.add_parser("reconcile", help="đối soát read-only mọi Analytics_View với KPI_Reference")
     sub.add_parser("mockup", help="sinh Dashboard_Mockup từ KPI_Results_File (không kết nối database)")
+    db = sub.add_parser(
+        "dashboard",
+        help="sinh Dashboard_HTML analytics/local/dashboard/index.html từ file cục bộ (không kết nối database)",
+    )
+    db.add_argument(
+        "--open", action="store_true", help="mở Dashboard_HTML bằng ứng dụng mặc định sau khi ghi (chỉ lệnh này)"
+    )
     sub.add_parser("guide", help="sinh docs/POWER_BI_GUIDE.md (Local_Only_Artifact) với giá trị kết nối cục bộ")
     hy = sub.add_parser("hygiene", help="append .gitignore/README.md còn thiếu rồi quét vệ sinh công bố")
     hy.add_argument("--no-append", action="store_true", help="chỉ quét, không append vào file gốc")
     sub.add_parser("report", help="sinh Checkpoint_Report_P4 từ các file local")
-    sub.add_parser("run", help="lint, mart-apply, reconcile, mockup, guide, hygiene, report")
+    sub.add_parser(
+        "run",
+        help="lint, mart-apply, reconcile, mockup, dashboard, guide, hygiene, report (không mở trình duyệt)",
+    )
     return parser
 
 
@@ -622,6 +711,9 @@ def main(argv: Sequence[str] | None = None, *, deps: Deps | None = None, out: Ou
             code = _cmd_run(s)
         elif command == "hygiene":
             code = _guard(s, "hygiene", lambda sess: _step_hygiene(sess, apply_append=not args.no_append))
+        elif command == "dashboard":
+            open_after = bool(getattr(args, "open", False))
+            code = _guard(s, "dashboard", lambda sess: _step_dashboard(sess, open_after=open_after))
         else:
             code = _guard(s, command, _STEP_FUNCS[command])
         if s.target is not None:

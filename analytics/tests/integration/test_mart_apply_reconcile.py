@@ -4,10 +4,10 @@ Chạy trên fixture ``throwaway_pg`` (Embedded_PG tạm trong ``tmp_path``, sco
 server mới); không bao giờ kết nối Persistent_DWH hay CCP_DB. Các test trong module dùng chung một
 server và chạy theo thứ tự khai báo:
 
-1. ``prepared``: áp dụng bản sao tạm của Migration_File ``001``–``006`` (không có View_Migration),
+1. ``prepared``: áp dụng bản sao tạm của mọi Migration_File trừ View_Migration (``001``–``006``, ``008``, ``009``),
    chèn dữ liệu tổng hợp cố định vào Dimension và Fact, commit. ``reconcile`` trong phiên
    ``open_read_only`` → ``MART_NOT_APPLIED`` và không ghi file nào (Req 10.7).
-2. ``applied``: ``mart_apply`` với Migration_Set thật (``001``–``007``) → ``SUCCEEDED``, 7 file
+2. ``applied``: ``mart_apply`` với Migration_Set thật (``001``–``009``) → ``SUCCEEDED``, 9 file
    ``APPLIED``, không khác biệt Schema_Manifest/View_Manifest, số dòng mọi bảng Schema_Manifest
    trước bằng sau (Req 10.1, 10.2). ``mart_apply.json`` ghi vào thư mục tạm, không vào
    ``analytics/local/``.
@@ -16,7 +16,7 @@ server và chạy theo thứ tự khai báo:
    dựa vào KPI_Reference.
 4. Câu ``INSERT`` trong phiên ``open_read_only`` bị PostgreSQL từ chối (SQLSTATE ``25006``) và không
    đổi dữ liệu (Req 10.3).
-5. Băm ``discovery/``, ``etl/``, ``warehouse/dwh_warehouse/``, Schema_Manifest và ``001``–``006``
+5. Băm ``discovery/``, ``etl/``, ``warehouse/dwh_warehouse/``, Schema_Manifest và ``001``–``006``, ``008``, ``009``
    trước/sau không đổi (Req 1.5; bỏ qua ``__pycache__`` và thư mục cache của pytest/Hypothesis).
 
 Mọi chuỗi dữ liệu tổng hợp (mã hàng hóa, hợp đồng, thành viên, tên, mã lệnh, mã khớp) được ghép lúc
@@ -55,7 +55,7 @@ pytestmark = pytest.mark.embedded_pg
 UNK = -1
 SQLSTATE_READ_ONLY = "25006"
 CACHE_DIRS = frozenset({"__pycache__", ".pytest_cache", ".hypothesis"})
-PRE_MART_NUMBERS = range(1, 7)  # 001–006
+PRE_MART_NUMBERS = (1, 2, 3, 4, 5, 6, 8, 9)  # mọi Migration_File trừ View_Migration 007
 
 # Ngày nằm trong Date_Range của dim_date (005 seed 2026-01-01..2035-12-31).
 D1, D2, D3, D4 = 20270104, 20270105, 20270310, 20271231
@@ -247,7 +247,7 @@ def out_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def prepared(
     throwaway_pg: Any, reused: Any, baseline_hashes: dict[str, str], tmp_path_factory: pytest.TempPathFactory
 ) -> dict[str, Any]:
-    """Throwaway_PG chỉ có ``001``–``006`` (bản sao tạm) và dữ liệu tổng hợp đã commit."""
+    """Throwaway_PG chỉ có mọi Migration_File trừ ``007`` (bản sao tạm) và dữ liệu tổng hợp đã commit."""
     data_dir = Path(getattr(throwaway_pg, "data_dir", "") or "")
     assert os.path.normcase(os.path.abspath(data_dir)) != os.path.normcase(os.path.abspath(PERSISTENT_DWH_DIR))
 
@@ -260,7 +260,7 @@ def prepared(
     try:
         result = reused.apply_migrations(conn, pre_dir)
         assert [f.name for f in result.files] == sorted(x.name for x in pre_dir.glob("*.sql"))
-        assert [f.status for f in result.files] == ["APPLIED"] * 6
+        assert [f.status for f in result.files] == ["APPLIED"] * len(PRE_MART_NUMBERS)
         assert VIEW_MIGRATION_NAME not in [f.name for f in result.files]
         _insert_synthetic(conn)
         cur = conn.cursor()
@@ -322,8 +322,10 @@ def test_mart_apply_succeeds_without_row_count_change(applied: dict[str, Any], v
     result = applied["result"]
     expected_files = sorted(p.name for p in MIGRATIONS_DIR.glob("*.sql"))
     assert [name for name, _ in result.files] == expected_files
-    assert expected_files[-1] == VIEW_MIGRATION_NAME == vm.migration
-    assert [status for _, status in result.files] == ["APPLIED"] * 7
+    assert VIEW_MIGRATION_NAME == vm.migration
+    assert expected_files.count(vm.migration) == 1
+    assert [int(n[:3]) for n in expected_files] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert [status for _, status in result.files] == ["APPLIED"] * 9
     assert result.schema_diff == ()
     assert result.view_diff == ()
     assert result.status == "SUCCEEDED", result

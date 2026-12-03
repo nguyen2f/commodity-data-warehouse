@@ -54,6 +54,7 @@ from .paths import (
     ANALYTICS_DIR,
     ANALYTICS_LOCAL_DIR,
     CHECKPOINT_P4_PATH,
+    DASHBOARD_PATH,
     KPI_RESULTS_PATH,
     LOCAL_GUIDE_PATH,
     MOCKUP_PATH,
@@ -126,6 +127,7 @@ REQUIRED_IGNORED: tuple[str, ...] = (
     _rel(RECONCILIATION_PATH),
     _rel(CHECKPOINT_P4_PATH),
     _rel(MOCKUP_PATH),
+    _rel(DASHBOARD_PATH),
     _rel(LOCAL_GUIDE_PATH),
 )
 
@@ -559,7 +561,7 @@ def run_hygiene(
     - ``apply_append``: ``False`` để chỉ quét, không ghi file nào.
     - ``reused``: namespace ``Reused``; mặc định ``reuse.reused()``.
 
-    ``HygieneResult.ignored_ok`` đúng khi ``git check-ignore`` chạy được và cả 5 đường dẫn
+    ``HygieneResult.ignored_ok`` đúng khi ``git check-ignore`` chạy được và cả 6 đường dẫn
     ``REQUIRED_IGNORED`` bị bỏ qua. ``GitGuardViolation`` được raise lên.
     """
     if reused is None:

@@ -224,7 +224,7 @@ def _mart_deps(tmp_path: Path, counts: list[dict[str, int]], rec: _Recorder) -> 
 
     def apply_migrations(conn: Any, migrations_dir: Any) -> Any:
         rec.calls.append("apply_migrations")
-        files = [SimpleNamespace(name=f"00{i}_x.sql", status="APPLIED") for i in range(1, 8)]
+        files = [SimpleNamespace(name=f"00{i}_x.sql", status="APPLIED") for i in range(1, 10)]
         return SimpleNamespace(files=files, ok=True)
 
     def verify_schema(conn: Any, manifest_path: Any) -> list[str]:
@@ -273,7 +273,7 @@ def test_mart_apply_succeeds_when_counts_unchanged(tmp_path: Path) -> None:
     payload = json.loads(deps.mart_apply_path.read_text(encoding="utf-8"))
     assert payload["status"] == "SUCCEEDED"
     assert payload["error"] is None
-    assert len(payload["files"]) == 7
+    assert len(payload["files"]) == 9
 
 
 def test_mart_apply_fails_when_row_count_changes(tmp_path: Path) -> None:
