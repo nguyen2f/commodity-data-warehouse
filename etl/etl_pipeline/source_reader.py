@@ -44,7 +44,12 @@ LIMIT %(limit)s`` riêng, đọc bằng ``fetchall`` của Phase 1 (tối đa ``
 - ``FULL`` (``extract_full``): bảng chưa có watermark, gồm dòng có watermark null (Req 5.2, 5.7).
 - ``RANGE`` (``extract_range``): backfill ``[start, end]``; Fact theo Fact_Grain_Date, Dimension theo
   cột watermark; watermark đã lưu không tham gia (Req 6.1, 6.2).
-- Bảng có Fact_Grain_Date: ``INCREMENTAL``/``FULL`` thêm điều kiện L1 (null hoặc ``>=``
+- ``CAPTURE`` (``extract_capture``, dwh-etl-update-capture): bảng đã có watermark và Capture_Policy
+  bật; chọn dòng thỏa ít nhất một điều kiện: ``<watermark> > CAST(%(wm)s ...)``;
+  ``<Fact_Grain_Date> >= CAST(%(lb)s AS date)`` (Lookback_Bound, NULL khi không áp dụng);
+  ``<Change_Column> > CAST(%(chg_wm)s ...)`` (Change_Watermark, NULL khi không có). Bảng không có
+  Change_Column thì ``{chg}`` là cột watermark và ``%(chg_wm)s`` là NULL (Req 4.3, 4.4).
+- Bảng có Fact_Grain_Date: ``INCREMENTAL``/``FULL``/``CAPTURE`` thêm điều kiện L1 (null hoặc ``>=``
   Load_Start_Date); ``RANGE`` nâng ``start`` lên Load_Start_Date (Req 7.1, 7.2).
 
 Kiểu dùng trong ``CAST`` lấy từ ``type_sql`` của Phase1_Snapshot qua tập ánh xạ đóng
@@ -83,6 +88,7 @@ __all__ = [
     "IDENT_PLACEHOLDERS",
     "REGISTERED_QID_PREFIX",
     "TEMPLATES",
+    "TEMPLATE_CAPTURE",
     "TEMPLATE_FULL",
     "TEMPLATE_INCREMENTAL",
     "TEMPLATE_RANGE",
@@ -111,19 +117,26 @@ BATCH_SIZE = 5000
 TEMPLATE_INCREMENTAL = "extract_incremental"
 TEMPLATE_FULL = "extract_full"
 TEMPLATE_RANGE = "extract_range"
-TEMPLATES: tuple[str, ...] = (TEMPLATE_INCREMENTAL, TEMPLATE_FULL, TEMPLATE_RANGE)
+TEMPLATE_CAPTURE = "extract_capture"
+TEMPLATES: tuple[str, ...] = (TEMPLATE_INCREMENTAL, TEMPLATE_FULL, TEMPLATE_RANGE, TEMPLATE_CAPTURE)
 
-ReadMode = Literal["INCREMENTAL", "FULL", "RANGE"]
+ReadMode = Literal["INCREMENTAL", "FULL", "RANGE", "CAPTURE"]
 _TEMPLATE_OF_MODE: dict[str, str] = {
     "INCREMENTAL": TEMPLATE_INCREMENTAL,
     "FULL": TEMPLATE_FULL,
     "RANGE": TEMPLATE_RANGE,
+    "CAPTURE": TEMPLATE_CAPTURE,
 }
 
-IDENT_PLACEHOLDERS: frozenset[str] = frozenset({"schema", "table", "wm", "grain"})
-FRAGMENT_PLACEHOLDERS: frozenset[str] = frozenset({"cols", "wm_cast", "page", "bk"})
+IDENT_PLACEHOLDERS: frozenset[str] = frozenset({"schema", "table", "wm", "grain", "chg"})
+FRAGMENT_PLACEHOLDERS: frozenset[str] = frozenset({"cols", "wm_cast", "chg_cast", "page", "bk"})
 _REQUIRED_PLACEHOLDERS: frozenset[str] = frozenset({"schema", "table", "cols", "wm", "page", "bk"})
-ALLOWED_BIND_PARAMS: frozenset[str] = frozenset({"wm", "lsd", "start", "end", "limit"})
+ALLOWED_BIND_PARAMS: frozenset[str] = frozenset(
+    {"wm", "lsd", "start", "end", "limit", "lb", "chg_wm"}
+)
+
+# Giá trị mặc định của ``build_statement(change_column=...)``: lấy Change_Column từ ``TablePlan``.
+_FROM_PLAN: Any = object()
 
 REGISTERED_QID_PREFIX = "etl_extract:"
 
@@ -401,12 +414,17 @@ def _as_date(value: Any) -> date:
     raise TypeError(f"không phải ngày: {type(value).__name__}")
 
 
-def choose_mode(watermark: Any, date_range: Any) -> ReadMode:
-    """``RANGE`` khi có khoảng ngày (bỏ qua watermark, Req 6.2); ``INCREMENTAL`` khi có watermark;
-    ``FULL`` khi chưa có (Req 5.2)."""
+def choose_mode(watermark: Any, date_range: Any, policy: Any = None) -> ReadMode:
+    """``RANGE`` khi có khoảng ngày (bỏ qua watermark, Req 6.2); ``FULL`` khi chưa có watermark
+    (Req 5.2); có watermark: ``CAPTURE`` khi ``policy`` (``CapturePolicy``) bật, ngược lại
+    ``INCREMENTAL`` (Req 4.1, 4.2). ``policy=None`` cho kết quả như Phase 3."""
     if date_range is not None:
         return "RANGE"
-    return "INCREMENTAL" if watermark_text(watermark) is not None else "FULL"
+    if watermark_text(watermark) is None:
+        return "FULL"
+    if policy is not None and policy.enabled:
+        return "CAPTURE"
+    return "INCREMENTAL"
 
 
 def order_columns(tp: TablePlan) -> tuple[str, ...]:
@@ -501,6 +519,21 @@ def _page_fragment(
     return sql.SQL("({})").format(after(0)), params
 
 
+def _change_watermark_text(tp: TablePlan, chg_column: str | None, change_watermark: Any) -> str | None:
+    """Change_Watermark dạng text cho ``%(chg_wm)s``; ``None`` khi không có (Req 4.3, 5.6)."""
+    if change_watermark is None:
+        return None
+    if chg_column is None:
+        raise ValueError(f"{tp.logical}: có Change_Watermark nhưng bảng không có Change_Column")
+    column = getattr(change_watermark, "column", None)
+    if column is not None:  # ChangeWatermark
+        if column != chg_column:
+            raise ValueError(f"{tp.logical}: Change_Watermark ghi cho cột khác Change_Column")
+        value = change_watermark.value
+        return None if value is None else bind_text(value)
+    return bind_text(change_watermark)
+
+
 def build_statement(
     source: EtlSqlSource,
     tp: TablePlan,
@@ -511,6 +544,9 @@ def build_statement(
     date_range: Any = None,
     page: PageSpec = FIRST_PAGE,
     limit: int | None = BATCH_SIZE,
+    lookback: date | None = None,
+    change_watermark: Any = None,
+    change_column: Any = _FROM_PLAN,
 ) -> ExtractStatement:
     """Dựng câu lệnh trích xuất từ khung ``mode`` và ``TablePlan`` (không kết nối).
 
@@ -518,10 +554,20 @@ def build_statement(
     - ``load_start_date`` chỉ áp dụng khi bảng có Fact_Grain_Date.
     - ``RANGE``: ``date_range`` bắt buộc; bảng có Fact_Grain_Date thì ``start`` được nâng lên
       ``load_start_date`` (caller bỏ qua bảng khi ``start > end`` sau khi nâng).
+    - ``CAPTURE``: ``watermark`` bắt buộc; ``lookback`` (Lookback_Bound) chỉ được có khi bảng có
+      Fact_Grain_Date; ``change_watermark`` (``ChangeWatermark`` hoặc giá trị) chỉ được có khi có
+      Change_Column. ``change_column`` mặc định là ``tp.change_column``; truyền ``None`` để tắt điều
+      kiện Change_Column. Không có Change_Column thì ``{chg}`` là cột watermark và ``chg_wm`` NULL.
+    - ``lookback``/``change_watermark``/``change_column`` chỉ dùng ở ``CAPTURE``.
     - ``limit=None`` sinh ``LIMIT NULL`` (dùng cho nhóm trùng khóa).
     """
     if mode not in _TEMPLATE_OF_MODE:
         raise ValueError(f"chế độ không hợp lệ: {mode}")
+    chg_column = tp.change_column if change_column is _FROM_PLAN else change_column
+    if mode != "CAPTURE" and (
+        lookback is not None or change_watermark is not None or change_column is not _FROM_PLAN
+    ):
+        raise ValueError(f"lookback/change_watermark/change_column chỉ dùng ở CAPTURE, không ở {mode}")
     if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or limit < 1):
         raise ValueError("limit phải là số nguyên dương hoặc None")
     if not tp.columns:
@@ -546,6 +592,24 @@ def build_statement(
         params["lsd"] = bind_text(lsd)
     elif mode == "FULL":
         params["lsd"] = bind_text(lsd)
+    elif mode == "CAPTURE":
+        wm_value = watermark_text(watermark)
+        if wm_value is None:
+            raise ValueError("chế độ CAPTURE cần watermark")
+        if lookback is not None:
+            if tp.fact_grain_date is None:
+                raise ValueError(f"{tp.logical}: Lookback_Bound chỉ áp dụng cho bảng có Fact_Grain_Date")
+            if isinstance(lookback, datetime) or not isinstance(lookback, date):
+                raise ValueError("Lookback_Bound phải là date")
+        if chg_column is not None and chg_column != tp.change_column:
+            raise ValueError(f"{tp.logical}: Change_Column khác Change_Column của Extract_Plan")
+        chg_value = _change_watermark_text(tp, chg_column, change_watermark)
+        chg_ident = chg_column if chg_column is not None else tp.watermark_column
+        chg_cast = _require_column(tp, types, chg_ident)
+        params["wm"] = wm_value
+        params["lb"] = bind_text(lookback)
+        params["chg_wm"] = chg_value
+        params["lsd"] = bind_text(lsd)
     else:
         if date_range is None:
             raise ValueError("chế độ RANGE cần date_range")
@@ -565,6 +629,11 @@ def build_statement(
         "cols": sql.SQL(", ").join(sql.Identifier(c.name) for c in tp.columns),
         "wm_cast": sql.SQL(wm_cast),
         "page": page_sql,
+        **(
+            {"chg": sql.Identifier(chg_ident), "chg_cast": sql.SQL(chg_cast)}
+            if mode == "CAPTURE"
+            else {}
+        ),
         "bk": sql.SQL(", ").join(
             sql.SQL("{c} ASC NULLS FIRST").format(c=sql.Identifier(k)) for k in tp.business_key
         ),
@@ -740,18 +809,58 @@ class SourceReader:
         date_range: Any = None,
         page: PageSpec = FIRST_PAGE,
         limit: int | None = None,
+        policy: Any = None,
+        lookback: date | None = None,
+        change_watermark: Any = None,
     ) -> ExtractStatement:
-        """Câu lệnh của một trang (không kết nối); ``limit`` mặc định ``batch_size``."""
+        """Câu lệnh của một trang (không kết nối); ``limit`` mặc định ``batch_size``.
+
+        ``policy`` (``CapturePolicy``) bật và đã có watermark → ``CAPTURE``; khi đó ``lookback`` chỉ
+        dùng nếu ``policy.lookback_applies``, ``change_watermark`` chỉ dùng nếu policy có Change_Column.
+        """
         self._check_pii(tp)
+        return self._build(
+            tp,
+            watermark=watermark,
+            date_range=date_range,
+            page=page,
+            limit=self.batch_size if limit is None else limit,
+            policy=policy,
+            lookback=lookback,
+            change_watermark=change_watermark,
+        )
+
+    def _build(
+        self,
+        tp: TablePlan,
+        *,
+        watermark: Any,
+        date_range: Any,
+        page: PageSpec,
+        limit: int | None,
+        policy: Any,
+        lookback: date | None,
+        change_watermark: Any,
+    ) -> ExtractStatement:
+        mode = choose_mode(watermark, date_range, policy)
+        extra: dict[str, Any] = {}
+        if mode == "CAPTURE":
+            chg_column = policy.change_column
+            extra = {
+                "lookback": lookback if policy.lookback_applies else None,
+                "change_column": chg_column,
+                "change_watermark": change_watermark if chg_column is not None else None,
+            }
         return build_statement(
             self.sql_source,
             tp,
-            mode=choose_mode(watermark, date_range),
+            mode=mode,
             watermark=watermark,
             load_start_date=self.load_start_date,
             date_range=date_range,
             page=page,
-            limit=self.batch_size if limit is None else limit,
+            limit=limit,
+            **extra,
         )
 
     def _run(self, stmt: ExtractStatement) -> list[dict[str, Any]]:
@@ -769,11 +878,15 @@ class SourceReader:
         watermark: Any = None,
         date_range: Any = None,
         batch_size: int | None = None,
+        policy: Any = None,
+        lookback: date | None = None,
+        change_watermark: Any = None,
     ) -> Iterator[list[dict[str, Any]]]:
         """Đọc ``tp`` theo batch (keyset pagination, xem docstring module).
 
         ``watermark``: ``Watermark`` (hoặc giá trị) đã lưu; ``None`` → lần nạp đầu. ``date_range``:
-        ``(start, end)`` cho backfill, ưu tiên hơn watermark. Batch rỗng không được trả.
+        ``(start, end)`` cho backfill, ưu tiên hơn watermark. ``policy``/``lookback``/
+        ``change_watermark``: chế độ ``CAPTURE`` (xem ``statement``). Batch rỗng không được trả.
         """
         if self._session is None:
             raise RuntimeError("SourceReader chưa mở (gọi open)")
@@ -791,9 +904,12 @@ class SourceReader:
         def key_of(row: Mapping[str, Any]) -> tuple[Any, ...]:
             return tuple(row.get(k) for k in keys)
 
+        capture = {"policy": policy, "lookback": lookback, "change_watermark": change_watermark}
         page = FIRST_PAGE
         while True:
-            rows = self._run(self.statement(tp, watermark=watermark, date_range=date_range, page=page, limit=size))
+            rows = self._run(
+                self.statement(tp, watermark=watermark, date_range=date_range, page=page, limit=size, **capture)
+            )
             if not rows:
                 return
             if len(rows) < size:
@@ -805,16 +921,7 @@ class SourceReader:
                 head.pop()
             tie_page = PageSpec("TIE", last)
             ties = self._run(
-                build_statement(
-                    self.sql_source,
-                    tp,
-                    mode=choose_mode(watermark, date_range),
-                    watermark=watermark,
-                    load_start_date=self.load_start_date,
-                    date_range=date_range,
-                    page=tie_page,
-                    limit=None,
-                )
+                self._build(tp, watermark=watermark, date_range=date_range, page=tie_page, limit=None, **capture)
             )
             yield head + ties
             page = PageSpec("AFTER", last)

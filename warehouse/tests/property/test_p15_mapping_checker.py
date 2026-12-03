@@ -407,6 +407,19 @@ def ref_offline(sc: Scenario) -> set[Triple]:
     return out
 
 
+def _ref_widened_or_equal(src: str | None, dwh: str) -> bool:
+    """Bằng nguyên văn, hoặc cả hai ``character varying(n)`` và DWH không hẹp hơn (PA-UC-14)."""
+    if src is None:
+        return False
+    if src == dwh:
+        return True
+    prefix = "character varying("
+    if not (src.startswith(prefix) and dwh.startswith(prefix) and src.endswith(")") and dwh.endswith(")")):
+        return False
+    n_src, n_dwh = src[len(prefix):-1], dwh[len(prefix):-1]
+    return n_src.isdigit() and n_dwh.isdigit() and int(n_dwh) >= int(n_src)
+
+
 def ref_catalog(sc: Scenario) -> set[Triple]:
     out: set[Triple] = set()
     cat = sc.catalog
@@ -418,7 +431,7 @@ def ref_catalog(sc: Scenario) -> set[Triple]:
         if (e.classification == "SOURCE_COLUMN" and k in cat and e.source is not None
                 and e.source.table is not None and e.source.column is not None):
             info = sc.snap.get(e.source.table, {}).get(e.source.column)
-            if info is not None and info[0] != cat[k]:
+            if info is not None and not _ref_widened_or_equal(info[0], cat[k]):
                 out.add(("TYPE_MISMATCH", *k))
         targets = [(x.dwh_table, x.dwh_column) for x in (e.inputs or ()) if isinstance(x, DwhInput)]
         if e.lookup is not None:

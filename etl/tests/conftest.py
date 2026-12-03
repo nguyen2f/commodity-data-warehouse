@@ -330,6 +330,10 @@ class FetchCall:
     watermark: Any
     date_range: Any
     batch_size: int
+    # Chế độ CAPTURE (dwh-etl-update-capture): Extractor chỉ truyền ở CAPTURE.
+    policy: Any = None
+    lookback: Any = None
+    change_watermark: Any = None
 
 
 class FakeSourceReader:
@@ -370,9 +374,12 @@ class FakeSourceReader:
         watermark: Any = None,
         date_range: Any = None,
         batch_size: int = 1000,
+        policy: Any = None,
+        lookback: Any = None,
+        change_watermark: Any = None,
     ) -> Iterator[list[dict[str, Any]]]:
         key = _table_key(tp)
-        self.fetch_calls.append(FetchCall(key, watermark, date_range, batch_size))
+        self.fetch_calls.append(FetchCall(key, watermark, date_range, batch_size, policy, lookback, change_watermark))
         if not self.opened or self.closed:
             raise RuntimeError("FakeSourceReader: phiên chưa mở hoặc đã đóng")
         if key in self.errors_by_table:

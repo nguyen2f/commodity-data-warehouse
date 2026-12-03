@@ -44,7 +44,7 @@ def two_runs(tmp_path_factory):
 def test_second_apply_succeeds(two_runs):
     second, _, _ = two_runs
     statuses = [(f.name, f.status, f.pgcode, f.message) for f in second.files]
-    assert [s[1] for s in statuses] == ["APPLIED"] * 7, statuses
+    assert [s[1] for s in statuses] == ["APPLIED"] * 9, statuses
 
 
 def test_catalog_unchanged_after_reapply(two_runs):

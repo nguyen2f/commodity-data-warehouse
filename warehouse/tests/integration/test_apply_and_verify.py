@@ -51,7 +51,7 @@ MANIFEST = load_manifest(MANIFEST_PATH)
 def applied(tmp_path_factory):
     mset = load_migration_set(MIGRATIONS_DIR)
     assert mset.ok, mset.violations
-    assert [f.number for f in mset.files] == [1, 2, 3, 4, 5, 6, 7]
+    assert [f.number for f in mset.files] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
     assert lint_migration_set(mset) == []
     with embedded_session(tmp_path_factory.mktemp("pg_apply_verify")) as session:
         result = session.runner.apply(mset)
@@ -72,7 +72,7 @@ def conn(applied):
 def test_all_files_applied(applied):
     _, result = applied
     statuses = [(f.name, f.status, f.pgcode, f.message) for f in result.files]
-    assert [s[1] for s in statuses] == ["APPLIED"] * 7, statuses
+    assert [s[1] for s in statuses] == ["APPLIED"] * 9, statuses
 
 
 def test_catalog_matches_manifest(conn):

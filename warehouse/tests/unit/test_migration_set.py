@@ -2,9 +2,12 @@
 
 Chỉ phân tích tĩnh (không Embedded_PG):
 
-- ``load_migration_set`` + ``lint`` trên 7 Migration_File thật: không vi phạm, không finding.
+- ``load_migration_set`` + ``lint`` trên 9 Migration_File thật (``001``–``009``): không vi phạm, không finding.
 - ``INSERT`` chỉ có trong ``004``–``006`` và chỉ vào ``dwh.dim_*`` (Req 1.4).
 - ``007`` (View_Migration của Phase 4, schema ``mart``) chỉ có ``CREATE``/``COMMENT``, không ``INSERT``.
+- ``008`` (Change_Migration, bảng ``etl.etl_change_watermark``) chỉ có ``CREATE``/``COMMENT``, không ``INSERT``.
+- ``009`` (nới cột, PA-UC-14) chỉ có ``ALTER TABLE dwh.<bảng> ALTER COLUMN <cột> TYPE character varying(n)``;
+  mỗi cột được nới khớp kiểu trong Schema_Manifest và không hẹp hơn kiểu khai báo ở ``003``.
 - Mọi ``CHECK`` trong ``001``–``003`` chỉ tham chiếu Technical_Column/Derived_Column (theo phân loại
   mẫu dựng trong test từ ``schema_manifest.json``) hoặc cột của bảng ``etl`` (Req 3.9).
 - Tập bảng và cột (theo thứ tự) trong ``CREATE TABLE`` khớp ``schema_manifest.json``.
@@ -28,14 +31,20 @@ from dwh_warehouse.paths import MANIFEST_PATH, MIGRATIONS_DIR, SNAPSHOT_PATH
 from dwh_warehouse.sql_lexer import Token, split_statements, string_literals, tokenize
 
 VIEW_FILES = ("007_create_analytics_views.sql",)
+TECH_FILES = ("008_create_change_watermark.sql",)
+WIDEN_FILES = ("009_widen_source_key_columns.sql",)
 EXPECTED_FILES = (
     *REQUIRED_PREFIX,
     "004_seed_unknown_members.sql",
     "005_seed_dim_date.sql",
     "006_seed_dim_time.sql",
     *VIEW_FILES,
+    *TECH_FILES,
+    *WIDEN_FILES,
 )
 DDL_FILES = EXPECTED_FILES[:3]
+# File có ``CREATE TABLE`` được so với Schema_Manifest.
+TABLE_FILES = DDL_FILES + TECH_FILES
 SEED_FILES = EXPECTED_FILES[3:6]
 UNKNOWN_MEMBER_ORDER = (
     "dwh.dim_date", "dwh.dim_time", "dwh.dim_commodity",
@@ -167,7 +176,7 @@ def _create_tables(f: MigrationFile) -> list[tuple[str, list[str], list[tuple[st
 
 def test_real_migration_set_discovered_in_order() -> None:
     assert tuple(f.name for f in _migration_files()) == EXPECTED_FILES
-    assert [f.number for f in _migration_files()] == [1, 2, 3, 4, 5, 6, 7]
+    assert [f.number for f in _migration_files()] == list(range(1, len(EXPECTED_FILES) + 1))
 
 
 def test_real_migration_set_has_no_lint_findings() -> None:
@@ -176,9 +185,13 @@ def test_real_migration_set_has_no_lint_findings() -> None:
 
 
 def test_statement_kinds_per_file() -> None:
-    """``001``–``003`` và ``007`` chỉ có CREATE/COMMENT; ``004``–``006`` chỉ có INSERT (không UPDATE, ALTER...)."""
+    """``001``–``003``, ``007``, ``008`` chỉ có CREATE/COMMENT; ``004``–``006`` chỉ có INSERT; ``009`` chỉ có ALTER."""
     for f in _migration_files():
-        allowed = {"create", "comment"} if f.name in DDL_FILES or f.name in VIEW_FILES else {"insert"}
+        create_only = f.name in DDL_FILES or f.name in VIEW_FILES or f.name in TECH_FILES
+        if f.name in WIDEN_FILES:
+            allowed = {"alter"}
+        else:
+            allowed = {"create", "comment"} if create_only else {"insert"}
         bad = [(f.name, s[0].line, s[0].folded) for s in _statements(f) if s[0].folded not in allowed]
         assert bad == []
 
@@ -199,9 +212,70 @@ def _insert_targets(f: MigrationFile) -> list[tuple[str, list[Token]]]:
     return out
 
 
+_VARCHAR_LEN = re.compile(r"character varying\(([0-9]+)\)")
+
+
+def _widen_statements(f: MigrationFile) -> list[tuple[str, str, int]]:
+    """Mỗi câu của file nới cột: ``(bảng đầy đủ, cột, n)``; câu sai dạng làm test fail."""
+    out = []
+    for stmt in _statements(f):
+        words = [t.folded if t.kind == "WORD" else t.value for t in stmt]
+        assert words[:2] == ["alter", "table"], (f.name, stmt[0].line)
+        table, j = _qualified_name(stmt, 2)
+        tail = words[j:]
+        assert len(tail) == 9 and tail[:2] == ["alter", "column"] and tail[3:6] == ["type", "character", "varying"] \
+            and tail[6] == "(" and tail[8] == ")" and re.fullmatch(r"[0-9]+", tail[7]), (f.name, stmt[0].line)
+        out.append((table, tail[2], int(tail[7])))
+    return out
+
+
+def test_widen_file_only_widens_varchar_columns_to_manifest_types() -> None:
+    by_name = _by_name()
+    manifest = _manifest_tables()
+    declared: dict[tuple[str, str], str] = {}
+    for name in DDL_FILES:
+        for table, _cols, _checks in _create_tables(by_name[name]):
+            for col, typ in _declared_types(by_name[name], table).items():
+                declared[(table, col)] = typ
+    for name in WIDEN_FILES:
+        widened = _widen_statements(by_name[name])
+        assert widened, name
+        for table, col, n in widened:
+            assert table.startswith("dwh."), (name, table)
+            cols = {c["name"]: c["type"] for c in manifest[table]["columns"]}
+            assert cols[col] == f"character varying({n})", (name, table, col)
+            old = _VARCHAR_LEN.fullmatch(declared[(table, col)])
+            assert old is not None and int(old.group(1)) <= n, (name, table, col)
+
+
+def _declared_types(f: MigrationFile, wanted: str) -> dict[str, str]:
+    """Kiểu cột (chuẩn hóa ``character varying(n)``) trong ``CREATE TABLE wanted`` của ``f``."""
+    out: dict[str, str] = {}
+    for stmt in _statements(f):
+        if not (stmt[0].is_word("create") and stmt[1].is_word("table")):
+            continue
+        j = 5 if stmt[2].is_word("if") else 2
+        table, j = _qualified_name(stmt, j)
+        if table != wanted:
+            continue
+        close = _matching_paren(stmt, j)
+        for elem in _split_elements(stmt[j + 1:close]):
+            head = elem[0]
+            if head.kind != "WORD" or head.folded in TABLE_CONSTRAINT_WORDS:
+                continue
+            words = [t.folded if t.kind == "WORD" else t.value for t in elem[1:]]
+            if words[:2] == ["character", "varying"] and words[2] == "(":
+                out[head.folded] = f"character varying({words[3]})"
+            elif words[:1] == ["varchar"] and words[1] == "(":
+                out[head.folded] = f"character varying({words[2]})"
+            else:
+                out[head.folded] = " ".join(words)
+    return out
+
+
 def test_insert_only_in_seed_files_and_only_into_dimensions() -> None:
     by_name = _by_name()
-    for name in DDL_FILES + VIEW_FILES:
+    for name in DDL_FILES + VIEW_FILES + TECH_FILES + WIDEN_FILES:
         assert _insert_targets(by_name[name]) == [], name
     for name in SEED_FILES:
         targets = [t for t, _ in _insert_targets(by_name[name])]
@@ -230,7 +304,7 @@ def test_seed_files_insert_only_self_generated_rows() -> None:
 
 def _all_create_tables() -> list[tuple[str, str, list[str], list[tuple[str, list[Token]]]]]:
     by_name = _by_name()
-    return [(n, *t) for n in DDL_FILES for t in _create_tables(by_name[n])]
+    return [(n, *t) for n in TABLE_FILES for t in _create_tables(by_name[n])]
 
 
 def test_create_tables_match_manifest_tables_and_columns() -> None:
@@ -243,10 +317,13 @@ def test_create_tables_match_manifest_tables_and_columns() -> None:
         assert columns == [c["name"] for c in manifest[table]["columns"]], table
     schemas = {t.split(".")[0] for t in names}
     assert schemas == set(_manifest()["schemas"]) == {"dwh", "etl"}
-    # Bảng etl ở 001, Dimension ở 002, Fact ở 003.
+    # Bảng etl ở 001 (riêng etl_change_watermark ở 008), Dimension ở 002, Fact ở 003.
     for file, table, _, _ in created:
         schema, short = table.split(".")
-        expected_file = "001" if schema == "etl" else "002" if short.startswith("dim_") else "003"
+        if schema == "etl":
+            expected_file = "008" if short == "etl_change_watermark" else "001"
+        else:
+            expected_file = "002" if short.startswith("dim_") else "003"
         assert file.startswith(expected_file) and (schema == "etl" or short.startswith(("dim_", "fact_"))), table
 
 

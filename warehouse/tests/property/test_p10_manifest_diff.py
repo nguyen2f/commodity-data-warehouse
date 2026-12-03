@@ -341,8 +341,8 @@ def test_diff_of_identical_catalogs_is_empty(m: SchemaManifest) -> None:
 
 
 def test_real_manifest_has_expected_shape() -> None:
-    """Neo cho strategy: manifest thật có 13 bảng ở hai schema ``dwh`` và ``etl``."""
+    """Neo cho strategy: manifest thật có 14 bảng ở hai schema ``dwh`` và ``etl``."""
     x = to_catalog_shape(REAL_MANIFEST)
     assert x.schemas == frozenset({"dwh", ETL})
-    assert len(x.tables) == 13
+    assert len(x.tables) == 14
     assert diff(x, x) == []

@@ -4,8 +4,9 @@ Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 2.9.
 
 Đầu vào thật (chỉ đọc): ``warehouse/local/source_mapping.json``, ``discovery/output/ccp_snapshot.json``,
 ``discovery/output/confirmed_meanings.json``. Embedded_PG mới nằm dưới thư mục tạm của pytest (không
-phải ``warehouse/local/``); áp dụng Migration_Set ``001``–``006`` rồi đọc catalog. Mapping_Checker
-(``validate_offline`` + ``check_against_catalog``) phải không có finding.
+phải ``warehouse/local/``); áp dụng Migration_Set ``001``–``009`` rồi đọc catalog. Mapping_Checker
+(``validate_offline`` + ``check_against_catalog``) phải không có finding; cột ``character varying`` được
+nới rộng hơn nguồn (``009``, PA-UC-14) không là ``TYPE_MISMATCH``.
 
 File đầu vào thiếu hoặc đọc không được thì test fail với thông báo nêu đường dẫn (không skip).
 Thông báo lỗi chỉ gồm mã finding và ``<bảng dwh>.<cột dwh>``; không in giá trị, tên cột nguồn hay
@@ -93,7 +94,7 @@ def real_catalog(tmp_path_factory: pytest.TempPathFactory) -> CatalogSnapshot:
     with embedded_session(tmp_path_factory.mktemp("pg_mapping_real")) as s:
         result = s.runner.apply(mset)
         assert result.ok, [(f.name, f.status, f.pgcode) for f in result.files]
-        assert [f.status for f in result.files] == ["APPLIED"] * 7, [(f.name, f.status) for f in result.files]
+        assert [f.status for f in result.files] == ["APPLIED"] * 9, [(f.name, f.status) for f in result.files]
         catalog = read_catalog(s.conn)
         s.conn.rollback()
     return catalog

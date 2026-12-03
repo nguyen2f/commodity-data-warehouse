@@ -14,7 +14,8 @@ trích xuất bằng ``psycopg2.sql.Identifier``. Mã nguồn ở đây không v
 
 Cột đọc của một bảng = mọi cột nguồn của bảng đó xuất hiện trong Source_Mapping_File (Source_Column
 và đầu vào của cột dẫn xuất) ∪ cột watermark ∪ cột watermark dự phòng (nếu có trong snapshot; dùng
-làm tiêu chí phụ khi khử trùng khóa nghiệp vụ, L7) ∪ Fact_Grain_Date ∪ khóa nghiệp vụ, **trừ**
+làm tiêu chí phụ khi khử trùng khóa nghiệp vụ, L7) ∪ Change_Column (``select_change_column``, PA-UC-02; dùng cho chế độ
+``CAPTURE``) ∪ Fact_Grain_Date ∪ khóa nghiệp vụ, **trừ**
 PII_Column (``is_pii``) (D17, Req 2.6, 4.3). Cột xếp theo ``attnum`` của snapshot; bảng xếp theo tên.
 
 Hàm ``build_*``, ``validate_*``, ``render_*`` là hàm thuần. ``load_plan_inputs`` là hàm I/O duy nhất,
@@ -45,6 +46,7 @@ __all__ = [
     "load_plan_inputs",
     "plan_to_dict",
     "render_extract_plan_json",
+    "select_change_column",
     "snapshot_columns",
     "validate_plan_against_snapshot",
     "watermark_type_of",
@@ -104,6 +106,8 @@ class TablePlan:
     - ``watermark_fallback``: cột watermark dự phòng của Phase 1, dùng làm tiêu chí sắp xếp phụ khi
       khử trùng khóa nghiệp vụ; ``None`` khi không có.
     - ``targets``: các bảng ``dwh`` nhận dữ liệu từ bảng này (theo Source_Mapping_File).
+    - ``change_column``: Change_Column (cột thời điểm cập nhật khác cột watermark, chọn bằng
+      ``select_change_column``) dùng cho chế độ ``CAPTURE``; ``None`` khi không có.
     """
 
     logical: str
@@ -116,17 +120,21 @@ class TablePlan:
     business_key: tuple[str, ...]
     watermark_fallback: str | None = None
     targets: tuple[str, ...] = ()
+    change_column: str | None = None
 
     @property
     def column_names(self) -> tuple[str, ...]:
         return tuple(c.name for c in self.columns)
 
     def referenced_columns(self) -> tuple[str, ...]:
-        """Mọi cột plan tham chiếu (cột đọc, watermark, dự phòng, Fact_Grain_Date, khóa), không trùng."""
+        """Mọi cột plan tham chiếu (cột đọc, watermark, dự phòng, Change_Column, Fact_Grain_Date,
+        khóa), không trùng."""
         names: list[str] = list(self.column_names)
         names.append(self.watermark_column)
         if self.watermark_fallback is not None:
             names.append(self.watermark_fallback)
+        if self.change_column is not None:
+            names.append(self.change_column)
         if self.fact_grain_date is not None:
             names.append(self.fact_grain_date)
         names.extend(self.business_key)
@@ -220,6 +228,31 @@ def watermark_type_of(type_sql: str) -> WatermarkType | None:
     base = t.split("(", 1)[0].strip()
     if base in _NUMERIC_TYPES:
         return "NUMERIC"
+    return None
+
+
+def select_change_column(
+    entry: Mapping[str, Any],
+    watermark_column: str,
+    tokens: Sequence[str],
+) -> str | None:
+    """Change_Column của một bảng snapshot (PA-UC-02); hàm thuần.
+
+    Ứng viên: cột có ``type_sql`` kiểu TIMESTAMP, không phải PII_Column, khác ``watermark_column``
+    và tên (lower-case) chứa một token của ``tokens``. Trả ứng viên có ``attnum`` nhỏ nhất (hòa thì
+    theo tên), ``None`` khi không có ứng viên.
+    """
+    lowered = tuple(t.lower() for t in tokens if isinstance(t, str) and t)
+    if not lowered:
+        return None
+    for sc in sorted(snapshot_columns(entry).values(), key=lambda c: (c.attnum, c.name)):
+        if sc.type_sql is None or watermark_type_of(sc.type_sql) != "TIMESTAMP":
+            continue
+        if sc.is_pii or sc.name == watermark_column:
+            continue
+        name = sc.name.lower()
+        if any(tok in name for tok in lowered):
+            return sc.name
     return None
 
 
@@ -320,6 +353,7 @@ def _build_table(
     snapshot: Mapping[str, Any],
     proposal: tuple[str | None, str | None] | None,
     problems: list[str],
+    update_tokens: Sequence[str] = (),
 ) -> TablePlan | None:
     entry = _snapshot_table(snapshot, None, logical)
     if entry is None:
@@ -343,9 +377,10 @@ def _build_table(
     grain = refs.fact_grain_date[0] if refs.fact_grain_date else None
     if fallback is not None and fallback not in snap:
         fallback = None  # cột dự phòng là tùy chọn
+    change = select_change_column(entry, primary, update_tokens) if primary is not None else None
 
     wanted = list(refs.columns)
-    for extra in (primary, fallback, grain, *refs.business_key):
+    for extra in (primary, fallback, change, grain, *refs.business_key):
         if extra is not None and extra not in wanted:
             wanted.append(extra)
 
@@ -384,13 +419,22 @@ def _build_table(
         business_key=tuple(refs.business_key),
         watermark_fallback=fallback if fallback is not None and not snap[fallback].is_pii else None,
         targets=tuple(refs.targets),
+        change_column=change,
     )
+
+
+def _default_update_tokens() -> tuple[str, ...]:
+    from .reuse import load_reused_modules  # import lười (dont_write_bytecode) như các tên Phase 1
+
+    return tuple(load_reused_modules().update_name_tokens)
 
 
 def build_extract_plan(
     snapshot: Mapping[str, Any],
     source_mapping: Mapping[str, Any],
     analysis: Mapping[str, Any] | None = None,
+    *,
+    update_tokens: Sequence[str] | None = None,
 ) -> ExtractPlan:
     """Dựng Extract_Plan cho mọi bảng nguồn mà Source_Mapping_File nạp vào Dimension/Fact.
 
@@ -398,7 +442,11 @@ def build_extract_plan(
     ``ExtractPlanError`` (liệt kê mọi vấn đề) khi: thiếu Load_Start_Date, bảng/cột không có trong
     snapshot, thiếu ``type_sql``, thiếu cột watermark hoặc khóa nghiệp vụ, kiểu watermark không hỗ
     trợ, hoặc cột khóa/watermark/Fact_Grain_Date là PII_Column.
+
+    ``update_tokens``: token tên cột cập nhật để chọn Change_Column (``select_change_column``);
+    ``None`` → ``UPDATE_NAME_TOKENS`` của Phase 1 qua ``reuse.load_reused_modules()``.
     """
+    tokens = tuple(update_tokens) if update_tokens is not None else _default_update_tokens()
     problems: list[str] = []
     load_start = _parse_load_start_date(source_mapping)
     if load_start is None:
@@ -409,7 +457,7 @@ def build_extract_plan(
 
     tables: list[TablePlan] = []
     for logical in sorted(refs):
-        tp = _build_table(logical, refs[logical], snapshot, proposals.get(logical), problems)
+        tp = _build_table(logical, refs[logical], snapshot, proposals.get(logical), problems, tokens)
         if tp is not None:
             tables.append(tp)
     if not refs and not mapping_problems:
@@ -428,7 +476,7 @@ def validate_plan_against_snapshot(plan: ExtractPlan, snapshot: Mapping[str, Any
     """Một lỗi ``"<bảng>.<cột>: không có trong Phase1_Snapshot"`` cho mỗi cột plan tham chiếu mà
     snapshot không có (Req 4.4).
 
-    Cột được xét: cột đọc, cột watermark, cột watermark dự phòng, Fact_Grain_Date, khóa nghiệp vụ
+    Cột được xét: cột đọc, cột watermark, cột watermark dự phòng, Change_Column, Fact_Grain_Date, khóa nghiệp vụ
     (mỗi tên một lần cho mỗi bảng). Bảng vắng trong snapshot (hoặc khác schema) thì mọi cột của nó
     đều vắng. Danh sách rỗng nghĩa là plan khớp snapshot.
     """
@@ -461,6 +509,7 @@ def plan_to_dict(plan: ExtractPlan) -> dict[str, Any]:
                 "watermark_column": tp.watermark_column,
                 "watermark_type": tp.watermark_type,
                 "watermark_fallback": tp.watermark_fallback,
+                "change_column": tp.change_column,
                 "fact_grain_date": tp.fact_grain_date,
                 "business_key": list(tp.business_key),
                 "targets": list(tp.targets),

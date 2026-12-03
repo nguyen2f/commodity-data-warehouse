@@ -46,6 +46,9 @@ Quy tắc finding
 - ``TYPE_MISMATCH``: mục ``SOURCE_COLUMN`` có cột trong catalog và cột nguồn trong Phase1_Snapshot mà
   ``format_type`` trên catalog khác nguyên văn ``type_sql`` của cột nguồn (khác độ dài, precision,
   scale đều bị bắt). Cột nguồn có trong danh sách cột nhưng không có ``type_sql`` cũng là mismatch.
+  Ngoại lệ duy nhất (PA-UC-14 của dwh-etl-update-capture): cả hai kiểu là ``character varying(n)`` và
+  độ dài DWH lớn hơn hoặc bằng độ dài nguồn (cột DWH được nới bằng Migration_File sau khi nguồn nới
+  cột mà Phase1_Snapshot chưa cập nhật). Mọi khác biệt khác vẫn là mismatch.
 - ``COLUMN_NOT_IN_MAPPING``: cột ``dwh`` trên catalog không có mục trong mapping.
 - ``MAPPING_NOT_IN_CATALOG``: mục mapping không có cột tương ứng trên catalog.
 - ``DWH_INPUT_UNKNOWN``: input ``{dwh_table, dwh_column}`` hoặc ``lookup`` ``{dimension, natural_key}``
@@ -58,6 +61,7 @@ Local_Only_Artifact) nhưng không bao giờ chứa Secret.
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -729,6 +733,20 @@ def _fact_grain_findings(entries: Iterable[MappingEntry]) -> Iterable[MappingFin
 # ---------------------------------------------------------------------------
 
 
+_VARCHAR_RE = re.compile(r"^character varying\(([0-9]+)\)$")
+
+
+def _type_compatible(source_type_sql: str | None, dwh_type: str) -> bool:
+    """Kiểu DWH khớp kiểu nguồn: bằng nguyên văn, hoặc cùng ``character varying`` và DWH không hẹp hơn."""
+    if source_type_sql is None:
+        return False
+    if source_type_sql == dwh_type:
+        return True
+    src = _VARCHAR_RE.match(source_type_sql)
+    dwh = _VARCHAR_RE.match(dwh_type)
+    return src is not None and dwh is not None and int(dwh.group(1)) >= int(src.group(1))
+
+
 def check_against_catalog(
     m: SourceMapping,
     catalog: CatalogSnapshot,
@@ -757,7 +775,7 @@ def check_against_catalog(
                 and e.source.table is not None and e.source.column is not None):
             info = snap.column(e.source.table, e.source.column)
             observed = cat_types[e.key]
-            if info is not None and info.type_sql != observed:
+            if info is not None and not _type_compatible(info.type_sql, observed):
                 add(MappingFinding("TYPE_MISMATCH", e.dwh_table, e.dwh_column,
                                    f"kiểu DWH {observed!r} khác kiểu nguồn {info.type_sql!r} "
                                    f"của {e.source.table}.{e.source.column}"))

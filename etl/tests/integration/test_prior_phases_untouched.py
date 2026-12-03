@@ -34,6 +34,7 @@ trình ``postgres`` nào của data dir tạm. Không xóa đệ quy gì: thư m
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import importlib
 import json
@@ -54,6 +55,7 @@ import pytest
 import etl_pipeline.report_p3  # noqa: F401
 import etl_pipeline.source_reader  # noqa: F401
 from etl_pipeline import dwh_target as dwh_target_mod
+from etl_pipeline import source_reader as source_reader_mod
 from etl_pipeline.dwh_target import DwhTargetError, PersistentEmbeddedTarget, verify_schema
 from etl_pipeline.paths import (
     DISCOVERY_DIR,
@@ -470,7 +472,11 @@ def compile_phase2_tests() -> list[str]:
 def _purge_prior_phase_modules(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in [m for m in list(sys.modules) if m.split(".", 1)[0] in (PHASE1_PACKAGE, PHASE2_PACKAGE)]:
         monkeypatch.delitem(sys.modules, name)
-    dwh_target_mod._reused.cache_clear()
+    # Thay cache bằng cache rỗng mới qua monkeypatch (không cache_clear): khi test kết thúc, sys.modules
+    # được khôi phục về module Phase 1/Phase 2 cũ thì cache cũ (khớp module cũ) cũng được khôi phục,
+    # để test sau không nhận module mới nạp trong test này (lệch lớp, ví dụ EmbeddedTarget).
+    monkeypatch.setattr(dwh_target_mod, "_reused", functools.lru_cache(maxsize=1)(dwh_target_mod._reused.__wrapped__))
+    monkeypatch.setattr(source_reader_mod, "_phase1", functools.lru_cache(maxsize=1)(source_reader_mod._phase1.__wrapped__))
 
 
 def test_run_pipeline_leaves_discovery_and_warehouse_untouched(

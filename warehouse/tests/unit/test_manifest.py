@@ -43,9 +43,9 @@ def test_real_manifest_shape(manifest) -> None:
     assert manifest.schemas == ("dwh", "etl")
     dwh = [t for t in manifest.tables if t.schema == "dwh"]
     etl = [t for t in manifest.tables if t.schema == "etl"]
-    assert len(dwh) == 10 and len(etl) == 3
+    assert len(dwh) == 10 and len(etl) == 4
     assert sum(len(t.columns) for t in dwh) == 162
-    assert sum(len(t.columns) for t in etl) == 20
+    assert sum(len(t.columns) for t in etl) == 25
     assert manifest.table("dwh.dim_date").expected_rows == 3653
     assert manifest.table("dwh.dim_time").expected_rows == 86401
 
@@ -155,7 +155,7 @@ def test_etl_tables_exempt_from_dwh_rules(manifest) -> None:
         (lambda d: d["tables"][0]["primary_key"].update(columns=["nope"]), "$.tables[0].primary_key.columns"),
         (lambda d: d["tables"][0]["foreign_keys"][0].update(ref_table="etl.nope"),
          "$.tables[0].foreign_keys[0].ref_table"),
-        (lambda d: d["tables"].append(d["tables"][0]), "$.tables[13]"),
+        (lambda d: d["tables"].append(d["tables"][0]), "$.tables[14]"),
     ],
 )
 def test_parse_manifest_rejects_bad_format(mutate, path_prefix) -> None:

@@ -352,6 +352,34 @@ def _section_watermarks(runs: Sequence[JobResult], before: Mapping[str, str | No
         rows.append((f"`{t}`", w0, w1, w2, "không đổi" if w1 == w2 else "thay đổi"))
     lines += _table(("Bảng nguồn", "Trước lần 1", "Sau lần 1", "Sau lần 2", "Lần 2 so với lần 1"), rows)
     lines += ["", "Watermark chỉ cập nhật khi bảng nạp xong trong Job_Run `SUCCEEDED`; backfill không lùi watermark.", ""]
+    lines += _section_capture(runs)
+    return lines
+
+
+def _section_capture(runs: Sequence[JobResult]) -> list[str]:
+    """Capture_Policy, chế độ trích xuất đã dùng và Change_Watermark mỗi bảng (dwh-etl-update-capture)."""
+    tables = sorted({
+        *runs[0].capture_policies, *runs[1].capture_policies,
+        *runs[0].capture_modes, *runs[1].capture_modes,
+        *runs[0].change_watermarks, *runs[1].change_watermarks,
+    })
+    lines = ["### Bắt cập nhật muộn (Capture_Policy, `etl.etl_change_watermark`)", ""]
+    if not tables:
+        return lines + ["- Không có dữ liệu Capture_Policy.", ""]
+    rows = []
+    for t in tables:
+        policy = runs[0].capture_policies.get(t) or runs[1].capture_policies.get(t)
+        rows.append((
+            f"`{t}`", policy,
+            runs[0].capture_modes.get(t), runs[1].capture_modes.get(t),
+            runs[0].change_watermarks.get(t), runs[1].change_watermarks.get(t),
+        ))
+    lines += _table(
+        ("Bảng nguồn", "Capture_Policy", "Chế độ lần 1", "Chế độ lần 2",
+         "Change_Watermark sau lần 1", "Change_Watermark sau lần 2"),
+        rows,
+    )
+    lines += ["", "Change_Watermark chỉ tiến, ghi cùng transaction với watermark chính; backfill không ghi.", ""]
     return lines
 
 

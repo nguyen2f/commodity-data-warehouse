@@ -279,7 +279,7 @@
       "columns": [
         {"name": "trade_key", "type": "bigint", "not_null": true, "identity": "d", "default": null},
         {"name": "trade_id", "type": "character varying(20)", "not_null": true, "identity": "", "default": null},
-        {"name": "order_id", "type": "character varying(20)", "not_null": false, "identity": "", "default": null},
+        {"name": "order_id", "type": "character varying(100)", "not_null": false, "identity": "", "default": null},
         {"name": "exec_id", "type": "character varying(500)", "not_null": false, "identity": "", "default": null},
         {"name": "exchange_exec_id", "type": "character varying(100)", "not_null": false, "identity": "", "default": null},
         {"name": "side_code", "type": "character varying(2)", "not_null": false, "identity": "", "default": null},
@@ -408,6 +408,21 @@
       "indexes": [
         {"name": "ix_data_quality_log_job_id", "columns": ["job_id"], "unique": false, "predicate": null}
       ]
+    },
+    {
+      "schema": "etl", "name": "etl_change_watermark", "entity": "change_watermark", "expected_rows": 0,
+      "columns": [
+        {"name": "table_name", "type": "character varying(128)", "not_null": true, "identity": "", "default": null},
+        {"name": "change_column", "type": "character varying(128)", "not_null": true, "identity": "", "default": null},
+        {"name": "last_change_value", "type": "text", "not_null": false, "identity": "", "default": null},
+        {"name": "last_change_type", "type": "character varying(20)", "not_null": true, "identity": "", "default": null},
+        {"name": "updated_at", "type": "timestamp with time zone", "not_null": true, "identity": "", "default": "now()"}
+      ],
+      "primary_key": {"name": "pk_etl_change_watermark", "columns": ["table_name"]},
+      "unique": [],
+      "foreign_keys": [],
+      "checks": ["ck_etl_change_watermark_type"],
+      "indexes": []
     }
   ]
 }

@@ -16,6 +16,7 @@ __all__ = [
     "MASKED",
     "RULE_CODES",
     "WATERMARK_TYPES",
+    "ChangeWatermark",
     "DimRow",
     "DqEvent",
     "DwhDbConfig",
@@ -47,6 +48,17 @@ class Watermark:
     column: str
     value: str | None
     wm_type: str
+
+
+@dataclass(frozen=True)
+class ChangeWatermark:
+    """Một dòng ``etl.etl_change_watermark``: giá trị Change_Column lớn nhất đã trích xuất, dạng text
+    như bind param (D16), kèm ``change_type`` (``TIMESTAMP``/``DATE``/``NUMERIC``)."""
+
+    table_name: str
+    column: str
+    value: str | None
+    change_type: str
 
 
 @dataclass(frozen=True)
@@ -96,6 +108,13 @@ class JobResult:
     row_counts: dict[str, int] = field(default_factory=dict)
     watermarks: dict[str, str | None] = field(default_factory=dict)
     error_message: str | None = None
+    # dwh-etl-update-capture: Change_Watermark mỗi bảng nguồn sau Job_Run (``etl.etl_change_watermark``),
+    # chế độ trích xuất đã dùng (``FULL``/``INCREMENTAL``/``CAPTURE``/``RANGE``) và mô tả Capture_Policy.
+    change_watermarks: dict[str, str | None] = field(default_factory=dict)
+    capture_modes: dict[str, str] = field(default_factory=dict)
+    capture_policies: dict[str, str] = field(default_factory=dict)
+    # PA-UC-15: số dòng ``fact_daily_trading_summary`` mồ côi đã xóa trong Job_Run.
+    summary_orphans_deleted: int = 0
 
 
 @dataclass(frozen=True)

@@ -6,7 +6,8 @@
 khai của hai phase trước (Req 22.4). Module này không sửa file nào của Phase 1/Phase 2 (Req 22.2).
 
 Phase 1: ``config``, ``connection``, ``sql_guard``, ``masking``, ``secret_scan``, ``private_ip``,
-``git_guard``. Phase 2: ``embedded_pg``, ``runner``, ``migrations``, ``catalog``, ``manifest``,
+``git_guard``; hằng ``UPDATE_NAME_TOKENS`` của ``watermark`` (``update_name_tokens``, dùng chọn
+Change_Column). Phase 2: ``embedded_pg``, ``runner``, ``migrations``, ``catalog``, ``manifest``,
 ``hygiene``. ``connection`` và ``catalog`` import ``psycopg2`` ở mức module nên cần
 ``psycopg2-binary`` trong môi trường chạy.
 """
@@ -77,6 +78,7 @@ class ReusedModules:
     find_private_ips: Callable[[str], list[tuple[int, str]]]
     GitRunner: type
     CHECK_IGNORE: tuple[str, ...]
+    update_name_tokens: tuple[str, ...]
     # --- Phase 2: hàm/lớp dùng trực tiếp ---
     pgserver_factory: Callable[..., Any]
     EmbeddedPgUnavailable: type
@@ -131,6 +133,7 @@ def load_reused_modules(
         find_private_ips=p1["private_ip"].find_private_ips,
         GitRunner=p1["git_guard"].GitRunner,
         CHECK_IGNORE=tuple(p1["git_guard"].CHECK_IGNORE),
+        update_name_tokens=tuple(importlib.import_module(f"{PHASE1_PACKAGE}.watermark").UPDATE_NAME_TOKENS),
         pgserver_factory=p2["embedded_pg"].pgserver_factory,
         EmbeddedPgUnavailable=p2["embedded_pg"].EmbeddedPgUnavailable,
         check_server_info=p2["embedded_pg"].check_server_info,

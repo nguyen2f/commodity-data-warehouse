@@ -26,6 +26,10 @@
    watermark, không bao giờ lùi, không ghi khi backfill — Req 6.3, 14.4, 14.5) rồi ``finish_job``
    ``SUCCEEDED``. Lỗi: ``finish_job`` ``FAILED`` với ``error_message`` đã che Secret; watermark không
    đổi (Req 14.3, 14.5, 15.3).
+   dwh-etl-update-capture: Change_Watermark mới (``etl.etl_change_watermark``) được ghi trong cùng
+   transaction đó, sau watermark chính; backfill không ghi bảng watermark nào. Ở chế độ watermark,
+   Lookback_Bound tính một lần mỗi Job_Run từ ``deps.clock()`` và ``lookback_days`` (mặc định 7);
+   bảng có Watermark và Capture_Policy bật được đọc bằng ``CAPTURE``.
 8. ``finally``: đóng phiên CCP_DB và kết nối DWH_Target (Req 15.5). Embedded_PG bền **không** bị
    dừng: server sống qua nhiều lệnh CLI và chỉ dừng bằng ``dwh-stop`` (D2).
 
@@ -63,6 +67,13 @@ from typing import Any
 from psycopg2 import sql
 
 from . import dwh_target as _dwh_target
+from .capture import (
+    DEFAULT_LOOKBACK_DAYS,
+    CapturePolicy,
+    capture_policy,
+    lookback_bound,
+    validate_lookback_days,
+)
 from .config_etl import (
     DWH_VARS,
     DwhConfigError,
@@ -86,15 +97,16 @@ from .load.bookkeeping import (
     finish_job,
     log_dq,
     mask_error,
+    save_change_watermark,
     save_watermark,
     start_job,
 )
 from .load.common import SCD1_KEYS, SUMMARY_TABLE, SURROGATE_KEYS, UNKNOWN_KEY, dwh_table, etl_table
 from .load.scd2_load import apply_scd2, plan_scd2, read_member_versions
 from .load.staging import stage_rows
-from .load.summary import SUMMARY_SOURCES, collect_affected_keys, rebuild_summary
+from .load.summary import SUMMARY_SOURCES, collect_affected_keys, delete_orphan_summary, rebuild_summary
 from .load.upsert import upsert_fact, upsert_scd1
-from .models import DqEvent, DwhDbConfig, JobResult, UpsertCounts, Watermark
+from .models import ChangeWatermark, DqEvent, DwhDbConfig, JobResult, UpsertCounts, Watermark
 from .paths import (
     CONFIRMED_MEANINGS_PATH,
     ENV_PATH,
@@ -145,6 +157,7 @@ __all__ = [
     "ResolvedConfig",
     "classify_failure",
     "default_deps",
+    "policy_label",
     "read_dim_indexes",
     "resolve_config",
     "run_pipeline",
@@ -264,6 +277,9 @@ class Deps:
     git_runner: Any = None
     before_commit: Callable[[str, Any], None] | None = None
     reused: Any = None
+    # dwh-etl-update-capture: Lookback_Window (ngày) của lệnh run; ``run_pipeline(lookback_days=...)``
+    # ghi đè khi khác None. Kiểm bằng ``capture.validate_lookback_days`` trước khi mở kết nối.
+    lookback_days: int = DEFAULT_LOOKBACK_DAYS
 
     def modules(self) -> Any:
         """``ReusedModules`` (Phase 1/Phase 2), nạp lười một lần."""
@@ -505,6 +521,29 @@ def _read_watermarks(conn: Any) -> dict[str, str | None]:
     return {str(v[0]): (None if v[1] is None else str(v[1])) for v in map(_values, rows)}
 
 
+def _read_change_watermarks(conn: Any) -> dict[str, str | None]:
+    """``etl.etl_change_watermark``: bảng nguồn → Change_Watermark (text). Chỉ SELECT."""
+    rows = _fetchall(
+        conn,
+        sql.SQL("SELECT table_name, last_change_value FROM {} ORDER BY table_name").format(
+            etl_table("etl_change_watermark")
+        ),
+    )
+    return {str(v[0]): (None if v[1] is None else str(v[1])) for v in map(_values, rows)}
+
+
+def policy_label(policy: CapturePolicy | None) -> str:
+    """Mô tả Capture_Policy (không chứa tên cột nguồn): ``bật (...)`` hoặc ``tắt``."""
+    if policy is None or not policy.enabled:
+        return "tắt"
+    parts = []
+    if policy.change_column is not None:
+        parts.append("Change_Column")
+    if policy.lookback_applies:
+        parts.append("Lookback_Window")
+    return "bật (" + ", ".join(parts) + ")"
+
+
 def _end_read(conn: Any) -> None:
     with contextlib.suppress(Exception):
         if not getattr(conn, "autocommit", False):
@@ -543,7 +582,11 @@ class _RunState:
     rows_excluded: int = 0
     dq_counts: Counter = field(default_factory=Counter)
     pending_watermarks: list[Watermark] = field(default_factory=list)
+    pending_change_watermarks: list[ChangeWatermark] = field(default_factory=list)
+    capture_modes: dict[str, str] = field(default_factory=dict)
+    capture_policies: dict[str, str] = field(default_factory=dict)
     affected_keys: set[tuple[int, int, int]] = field(default_factory=set)
+    summary_orphans_deleted: int = 0
     tables_loaded: list[str] = field(default_factory=list)
     upsert_counts: dict[str, UpsertCounts] = field(default_factory=dict)
 
@@ -590,9 +633,16 @@ class _Ctx:
     state: _RunState
     fact_indexes: DimIndexes | None = None
     member_scd: Mapping[str, Sequence[Any]] | None = None
+    # dwh-etl-update-capture: Lookback_Window (ngày) và Lookback_Bound tính một lần mỗi Job_Run.
+    lookback_days: int = DEFAULT_LOOKBACK_DAYS
+    lookback: date | None = None
 
 
 def _extract(ctx: _Ctx, tp: TablePlan) -> TableExtraction:
+    # Backfill (RANGE) không dùng Capture_Policy: không đọc, không đề xuất Change_Watermark (Req 6.6).
+    policy = None if ctx.mode == MODE_BACKFILL else capture_policy(tp, ctx.lookback_days)
+    if policy is not None:
+        ctx.state.capture_policies[tp.logical] = policy_label(policy)
     return extract_table(
         ctx.reader,
         ctx.conn,
@@ -601,16 +651,25 @@ def _extract(ctx: _Ctx, tp: TablePlan) -> TableExtraction:
         date_range=ctx.date_range if ctx.mode == MODE_BACKFILL else None,
         load_start_date=ctx.plan.load_start_date,
         batch_size=ctx.batch_size,
+        policy=policy,
+        lookback=ctx.lookback if policy is not None and policy.lookback_applies else None,
     )
 
 
 def _finish_extraction(ctx: _Ctx, extraction: TableExtraction) -> None:
     ctx.state.rows_extracted += extraction.rows_extracted
     ctx.state.rows_excluded += extraction.rows_excluded
-    if ctx.mode != MODE_BACKFILL and extraction.completed and extraction.watermark_changed:
+    ctx.state.capture_modes[extraction.tp.logical] = str(extraction.mode)
+    if ctx.mode == MODE_BACKFILL or not extraction.completed:
+        return
+    if extraction.watermark_changed:
         wm = extraction.new_watermark
         if wm is not None:
             ctx.state.pending_watermarks.append(wm)
+    if extraction.change_watermark_changed:
+        cw = extraction.new_change_watermark
+        if cw is not None:
+            ctx.state.pending_change_watermarks.append(cw)
 
 
 def _load_dimension(ctx: _Ctx, dim: str) -> tuple[UpsertCounts, list[DqEvent]]:
@@ -688,10 +747,13 @@ def _load_fact(ctx: _Ctx, fact: str) -> tuple[UpsertCounts, list[DqEvent]]:
 
 
 def _load_summary(ctx: _Ctx) -> tuple[UpsertCounts, list[DqEvent]]:
-    if not ctx.state.affected_keys:
-        return UpsertCounts(0, 0), []
-    buy, sell = ctx.side_codes
-    n = rebuild_summary(ctx.conn, sorted(ctx.state.affected_keys), ctx.job_id, buy_code=buy, sell_code=sell)
+    n = 0
+    if ctx.state.affected_keys:
+        buy, sell = ctx.side_codes
+        n = rebuild_summary(ctx.conn, sorted(ctx.state.affected_keys), ctx.job_id, buy_code=buy, sell_code=sell)
+    # PA-UC-15: mỗi Job_Run dọn một lần, cùng transaction với tính lại, kể cả khi không có tổ hợp
+    # bị ảnh hưởng (tổ hợp mồ côi do Job_Run lỗi trước đó không bao giờ vào ``affected_keys``).
+    ctx.state.summary_orphans_deleted += delete_orphan_summary(ctx.conn)
     return UpsertCounts(inserted=n, updated=0), []
 
 
@@ -776,14 +838,21 @@ def run_pipeline(
     deps: Deps | None = None,
     *,
     full_reload: bool = False,
+    lookback_days: int | None = None,
 ) -> JobResult:
     """Chạy một Job_Run; trả ``JobResult`` (Req 16.1, 16.4). Không raise khi Job_Run lỗi.
 
     ``start_date``/``end_date`` có giá trị → backfill (không cập nhật watermark); cả hai ``None`` →
     chế độ watermark. ``full_reload=True`` (chỉ chế độ watermark): đọc lại toàn bộ nguồn, bỏ qua
     watermark đã lưu khi lọc; watermark vẫn chỉ tiến.
+
+    ``lookback_days`` (dwh-etl-update-capture): Lookback_Window N ngày (0..90) của chế độ ``CAPTURE``;
+    ``None`` → ``deps.lookback_days`` (mặc định 7). Giá trị sai → ``FAILED`` loại ``INPUT`` trước khi
+    mở kết nối nào (Req 3.2).
     """
-    return run_pipeline_detailed(start_date, end_date, deps, full_reload=full_reload).result
+    return run_pipeline_detailed(
+        start_date, end_date, deps, full_reload=full_reload, lookback_days=lookback_days
+    ).result
 
 
 def run_pipeline_detailed(
@@ -792,6 +861,7 @@ def run_pipeline_detailed(
     deps: Deps | None = None,
     *,
     full_reload: bool = False,
+    lookback_days: int | None = None,
 ) -> PipelineRun:
     """Như ``run_pipeline`` nhưng trả ``PipelineRun`` (loại lỗi, bảng đã nạp, thông tin đích...)."""
     deps = deps if deps is not None else default_deps()
@@ -803,6 +873,10 @@ def run_pipeline_detailed(
 
     # --- 1–3: đầu vào (chưa mở kết nối nào)
     try:
+        try:
+            days = validate_lookback_days(deps.lookback_days if lookback_days is None else lookback_days)
+        except ValueError as exc:
+            raise PipelineInputError(str(exc)) from None
         date_range = _validate_range(start_date, end_date)
         if date_range is not None and full_reload:
             raise PipelineInputError("full_reload không dùng chung với backfill")
@@ -858,6 +932,9 @@ def run_pipeline_detailed(
         ctx = _Ctx(
             conn=conn, reader=reader, plan=plan, mappings=mappings, mode=mode, date_range=date_range,
             job_id=job_id, batch_size=deps.batch_size, clock=deps.clock, side_codes=side_codes, state=state,
+            lookback_days=days,
+            # Lookback_Bound một lần mỗi Job_Run, chỉ ở chế độ watermark (Req 3.3, 3.4).
+            lookback=lookback_bound(deps.clock(), days) if mode == MODE_WATERMARK else None,
         )
         # --- 6: nạp theo thứ tự, mỗi bảng một transaction
         for table in LOAD_ORDER:
@@ -883,6 +960,9 @@ def run_pipeline_detailed(
         try:
             for wm in state.pending_watermarks:
                 save_watermark(conn, wm, job_id=job_id)
+            # Change_Watermark cùng transaction với watermark chính (Req 6.4); backfill không có pending.
+            for cw in state.pending_change_watermarks:
+                save_change_watermark(conn, cw, job_id=job_id)
             finish_job(conn, job_id, STATUS_SUCCEEDED, state.rows_extracted, state.rows_loaded)
             conn.commit()
         except BaseException:
@@ -914,12 +994,18 @@ def run_pipeline_detailed(
 
     row_counts: dict[str, int] = {}
     watermarks: dict[str, str | None] = {}
+    change_watermarks: dict[str, str | None] = {}
     if conn is not None:
         try:
             row_counts = {t: _count_rows(conn, t) for t in REPORT_TABLES}
             watermarks = _read_watermarks(conn)
         except Exception as exc:  # noqa: BLE001 - số liệu báo cáo là best-effort
             LOGGER.warning("Không đọc được số dòng/watermark sau Job_Run: %s", type(exc).__name__)
+            _end_read(conn)
+        try:
+            change_watermarks = _read_change_watermarks(conn)
+        except Exception as exc:  # noqa: BLE001 - best-effort (DWH chưa có 008 khi Job_Run lỗi sớm)
+            LOGGER.warning("Không đọc được Change_Watermark sau Job_Run: %s", type(exc).__name__)
         finally:
             _end_read(conn)
             _close_quietly(conn)
@@ -934,6 +1020,10 @@ def run_pipeline_detailed(
         row_counts=row_counts,
         watermarks=watermarks,
         error_message=error_message,
+        change_watermarks=change_watermarks,
+        capture_modes=dict(sorted(state.capture_modes.items())),
+        capture_policies=dict(sorted(state.capture_policies.items())),
+        summary_orphans_deleted=state.summary_orphans_deleted,
     )
     run.tables_loaded = list(state.tables_loaded)
     run.upsert_counts = dict(state.upsert_counts)

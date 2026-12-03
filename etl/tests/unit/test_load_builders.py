@@ -38,11 +38,14 @@ from etl_pipeline.load.bookkeeping import (
     build_job_status,
     build_log_dq,
     build_start_job,
+    build_update_change_watermark,
     build_update_watermark,
     finish_job,
     log_dq,
     mask_error,
+    save_change_watermark,
     start_job,
+    update_change_watermark,
     update_watermark,
 )
 from etl_pipeline.load.common import (
@@ -76,9 +79,11 @@ from etl_pipeline.load.staging import (
 )
 from etl_pipeline.load.summary import (
     build_affected_keys,
+    build_delete_orphan_summary,
     build_delete_summary,
     build_insert_summary,
     collect_affected_keys,
+    delete_orphan_summary,
     rebuild_summary,
 )
 from etl_pipeline.load.upsert import (
@@ -87,7 +92,7 @@ from etl_pipeline.load.upsert import (
     upsert_fact,
     upsert_scd1,
 )
-from etl_pipeline.models import DqEvent, UpsertCounts
+from etl_pipeline.models import ChangeWatermark, DqEvent, UpsertCounts
 from etl_pipeline.paths import MIGRATIONS_DIR
 from etl_pipeline.transform.scd2 import NEW_MEMBER, NEW_VERSION, NO_CHANGE, MemberVersion
 from tests.conftest import FakeConnection, render_sql
@@ -571,6 +576,31 @@ def test_rebuild_summary_no_keys_executes_nothing() -> None:
     assert conn.events == []
 
 
+def test_build_delete_orphan_summary_only_rows_without_facts() -> None:
+    """PA-UC-15: chỉ xóa dòng tổng hợp không còn dòng fact_orders và fact_trades nào."""
+    stmt = build_delete_orphan_summary()
+    text = assert_bound(stmt)
+    summary = _ident(DWH_SCHEMA, SUMMARY_TABLE)
+    assert text.startswith(f"DELETE FROM {summary} AS s WHERE NOT EXISTS (SELECT 1 FROM ")
+    assert f"FROM {_ident(DWH_SCHEMA, 'fact_orders')} AS o WHERE " in text
+    assert f"FROM {_ident(DWH_SCHEMA, 'fact_trades')} AS t WHERE " in text
+    for alias in ("o", "t"):
+        assert (
+            f'{alias}."trade_date_key" = s."summary_date_key" AND {alias}."contract_key" = s."contract_key" '
+            f'AND {alias}."member_key" = s."member_key"'
+        ) in text
+    assert ") AND NOT EXISTS (" in text
+    assert stmt.params is None
+
+
+def test_delete_orphan_summary_one_statement_without_commit() -> None:
+    conn = FakeConnection()
+    assert delete_orphan_summary(conn) >= 0
+    assert len(conn.executed) == 1
+    assert conn.executed[0].lstrip().startswith("DELETE FROM ") and "NOT EXISTS" in conn.executed[0]
+    assert_no_tx_control(conn)
+
+
 def test_collect_affected_keys_reads_staging_and_target() -> None:
     conn = FakeConnection({"SELECT": [(20260105, 3, 4), (20260105, None, 4), {"d": 20260106, "c": 5, "m": -1}]})
     keys = collect_affected_keys(conn, "fact_trades")
@@ -691,6 +721,88 @@ def test_update_watermark_guard_rejects_non_running_job(status_rows: list[Any]) 
     assert_no_tx_control(conn)
 
 
+# ---------------------------------------------------------------------------
+# etl_change_watermark (dwh-etl-update-capture, Req 5.1, 6.1, 6.4, 6.5)
+# ---------------------------------------------------------------------------
+
+CHANGE_TABLE = _ident(ETL_SCHEMA, "etl_change_watermark")
+
+
+def test_change_watermark_table_parsed_from_migration_set() -> None:
+    assert "etl_change_watermark" in SCHEMA
+    entry = SCHEMA["etl_change_watermark"]
+    assert entry["schema"] == ETL_SCHEMA
+    assert entry["columns"] == [
+        "table_name", "change_column", "last_change_value", "last_change_type", "updated_at"
+    ]
+    assert entry["pk"] == {("table_name",)}
+
+
+def test_build_update_change_watermark_single_bound_upsert() -> None:
+    stmt = build_update_change_watermark("zz_tbl", "zz_chg_col", "2026-02-03 04:05:06", "TIMESTAMP")
+    text = assert_bound(stmt)
+    assert text.count(";") == 0  # một câu
+    assert text.startswith(f"INSERT INTO {CHANGE_TABLE} AS w ")
+    assert "(table_name, change_column, last_change_value, last_change_type, updated_at)" in text
+    assert "ON CONFLICT (table_name) DO UPDATE SET" in text
+    for col in ("change_column", "last_change_value", "last_change_type"):
+        assert f"{col} = EXCLUDED.{col}" in text
+    assert stmt.params == {
+        "table_name": "zz_tbl",
+        "change_column": "zz_chg_col",
+        "value": "2026-02-03 04:05:06",
+        "change_type": "TIMESTAMP",
+    }
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "value", "kind"),
+    [
+        ("", "zz_chg_col", "1", "NUMERIC"),
+        ("zz_tbl", "", "1", "NUMERIC"),
+        ("zz_tbl", "zz_chg_col", "1", "TEXT"),
+        ("zz_tbl", "zz_chg_col", None, "DATE"),
+        ("z" * 129, "zz_chg_col", "1", "NUMERIC"),
+    ],
+)
+def test_build_update_change_watermark_rejects_bad_input(table: str, column: str, value: Any, kind: str) -> None:
+    with pytest.raises(ValueError):
+        build_update_change_watermark(table, column, value, kind)
+
+
+def test_update_change_watermark_upserts_when_running_without_commit() -> None:
+    conn = FakeConnection({"SELECT status": [(STATUS_RUNNING,)]})
+    update_change_watermark(conn, "zz_tbl", "zz_chg_col", "2026-02-03", "DATE", job_id=JOB_ID)
+    executed = conn.executed_with_params
+    assert len(executed) == 2
+    assert executed[0] == (build_job_status(JOB_ID).text, {"job_id": JOB_ID})
+    text, params = executed[1]
+    assert text == build_update_change_watermark("zz_tbl", "zz_chg_col", "2026-02-03", "DATE").text
+    assert params["value"] == "2026-02-03" and params["change_type"] == "DATE"
+    assert_no_tx_control(conn)
+
+
+@pytest.mark.parametrize("status_rows", [[(STATUS_FAILED,)], [(STATUS_SUCCEEDED,)], []])
+def test_update_change_watermark_guard_rejects_non_running_job(status_rows: list[Any]) -> None:
+    conn = FakeConnection({"SELECT status": status_rows})
+    with pytest.raises(RuntimeError):
+        update_change_watermark(conn, "zz_tbl", "zz_chg_col", "2026-02-03", "DATE", job_id=JOB_ID)
+    assert len(conn.executed) == 1
+    assert not any("etl_change_watermark" in t for t in conn.executed)
+    assert_no_tx_control(conn)
+
+
+def test_save_change_watermark_skips_none_and_null() -> None:
+    conn = FakeConnection()
+    assert save_change_watermark(conn, None) is False
+    assert save_change_watermark(conn, ChangeWatermark("zz_tbl", "zz_chg_col", None, "TIMESTAMP")) is False
+    assert conn.executed == []
+    cw = ChangeWatermark("zz_tbl", "zz_chg_col", "2026-02-03 04:05:06", "TIMESTAMP")
+    assert save_change_watermark(conn, cw) is True
+    assert len(conn.executed) == 1 and conn.executed[0].startswith(f"INSERT INTO {CHANGE_TABLE}")
+    assert_no_tx_control(conn)
+
+
 def test_log_dq_pages_and_links_job_id() -> None:
     events = [
         DqEvent("ORPHAN_LOOKUP", "fact_orders", "zz_order_1", "không tìm thấy cha"),
@@ -736,12 +848,14 @@ def _all_builder_statements() -> list[Statement]:
         build_open_version(changes[1], JOB_ID),
         build_delete_summary(AFFECTED),
         build_insert_summary(AFFECTED, JOB_ID, buy_code=BUY_CODE, sell_code=SELL_CODE),
+        build_delete_orphan_summary(),
         build_affected_keys("fact_orders"),
         build_affected_keys("fact_trades"),
         build_start_job("etl_daily"),
         build_finish_job(JOB_ID, STATUS_FAILED, 1, 0, "boom"),
         build_job_status(JOB_ID),
         build_update_watermark("zz_tbl", "zz_wm_col", "987654", "NUMERIC"),
+        build_update_change_watermark("zz_tbl", "zz_chg_col", "987655", "NUMERIC"),
         build_log_dq(JOB_ID, [DqEvent("ORPHAN_LOOKUP", "fact_trades", "zz_trade_1", "m")]),
     ]
     refresh = build_refresh_current(changes[2], 12, JOB_ID)

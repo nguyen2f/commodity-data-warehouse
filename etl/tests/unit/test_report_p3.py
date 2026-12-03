@@ -275,3 +275,39 @@ def test_write_checkpoint_p3_refuses_outside_local_dir(tmp_path: Path, rel: str)
     assert not target.exists()
     assert not (tmp_path / "outside").exists()
     assert not local.exists()
+
+
+# ---------------------------------------------------------------------------
+# dwh-etl-update-capture: mục "Bắt cập nhật muộn" (task 5.4/5.5)
+# ---------------------------------------------------------------------------
+
+CAPTURE_HEADING = "### Bắt cập nhật muộn (Capture_Policy, `etl.etl_change_watermark`)"
+
+
+def test_report_capture_subsection_lists_policy_mode_and_change_watermark() -> None:
+    first = _run(1)
+    second = _run(2)
+    first.capture_policies.update({"src_orders": "bật (Change_Column, Lookback_Window)", "src_members": "tắt"})
+    second.capture_policies.update({"src_orders": "bật (Change_Column, Lookback_Window)", "src_members": "tắt"})
+    first.capture_modes.update({"src_orders": "CAPTURE", "src_members": "FULL"})
+    second.capture_modes.update({"src_orders": "CAPTURE", "src_members": "INCREMENTAL"})
+    first.change_watermarks.update({"src_orders": "2026-01-02T00:00:00"})
+    second.change_watermarks.update({"src_orders": "2026-01-03T00:00:00"})
+
+    text = build_checkpoint_p3(first, second, _target())
+
+    assert text.count(CAPTURE_HEADING) == 1
+    # Mục con nằm trong mục 5 (watermark), trước mục 6.
+    assert text.index("## 5. ") < text.index(CAPTURE_HEADING) < text.index("## 6. ")
+    assert (
+        "| `src_orders` | bật (Change_Column, Lookback_Window) | CAPTURE | CAPTURE "
+        "| 2026-01-02T00:00:00 | 2026-01-03T00:00:00 |"
+    ) in text
+    assert "| `src_members` | tắt | FULL | INCREMENTAL | — | — |" in text
+    assert _last_line(text) == FINAL_LINE
+
+
+def test_report_capture_subsection_without_data() -> None:
+    text = build_checkpoint_p3(_run(1), _run(2), _target())
+    assert CAPTURE_HEADING in text
+    assert "- Không có dữ liệu Capture_Policy." in text

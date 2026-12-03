@@ -22,6 +22,16 @@ Vì giá trị tính từ toàn bộ dòng Fact của tổ hợp, chạy lại c
 ``collect_affected_keys`` đọc cả hai, phải gọi **trước** upsert Fact.
 
 ``aggregate_summary`` là mô hình thuần cùng ngữ nghĩa với câu ``INSERT ... SELECT`` (Property 9).
+
+Dọn tổ hợp mồ côi (PA-UC-15, dwh-etl-update-capture): ``delete_orphan_summary`` chạy một lần mỗi
+Job_Run trong transaction của ``fact_daily_trading_summary``, sau ``rebuild_summary``, và xóa mọi
+dòng tổng hợp mà tổ hợp của nó không còn dòng ``fact_orders`` nào và không còn dòng ``fact_trades``
+nào. Trường hợp cần: dòng Fact đổi tổ hợp (ví dụ ``contract_key`` từ ``-1`` sang hợp đồng thật) ở
+một Job_Run đã commit bảng Fact rồi ``FAILED`` trước bước tổng hợp; tổ hợp cũ không còn được dòng
+Fact nào tham chiếu nên ``collect_affected_keys`` của các lần sau không bao giờ thấy lại nó. Câu
+lệnh chỉ xóa dòng có 0 dòng Fact, đúng loại dòng ``rebuild_summary`` không bao giờ chèn, nên không
+xóa nhầm dòng hợp lệ và chạy lại cho cùng kết quả. ``apply_summary_rebuild`` là mô hình thuần của
+cả hai bước (Property 9b).
 """
 
 from __future__ import annotations
@@ -42,10 +52,13 @@ __all__ = [
     "SUMMARY_SOURCES",
     "SummaryRow",
     "aggregate_summary",
+    "apply_summary_rebuild",
     "build_affected_keys",
+    "build_delete_orphan_summary",
     "build_delete_summary",
     "build_insert_summary",
     "collect_affected_keys",
+    "delete_orphan_summary",
     "rebuild_summary",
 ]
 
@@ -115,6 +128,28 @@ def aggregate_summary(
             elif side == sell_code:
                 cell[3] += _qty(v.get("match_qty"))
     return {k: SummaryRow(c[0], c[1], c[2], c[3]) for k, c in acc.items()}  # type: ignore[misc]
+
+
+def apply_summary_rebuild(
+    summary: Mapping[SummaryKey, SummaryRow],
+    fact_rows: Iterable[Any],
+    affected_keys: Iterable[Sequence[Any]],
+    *,
+    buy_code: str,
+    sell_code: str,
+) -> dict[SummaryKey, SummaryRow]:
+    """Mô hình thuần của ``rebuild_summary`` rồi ``delete_orphan_summary`` (PA-UC-15).
+
+    ``summary``: nội dung bảng tổng hợp trước bước tổng hợp; ``fact_rows``: toàn bộ dòng
+    ``fact_orders``/``fact_trades`` sau khi nạp Fact. Trả nội dung bảng tổng hợp sau bước tổng hợp.
+    """
+    rows = list(fact_rows)
+    keys = set(_normalize_keys(affected_keys))
+    full = aggregate_summary(rows, buy_code=buy_code, sell_code=sell_code)
+    out = {k: v for k, v in summary.items() if k not in keys}
+    out.update({k: v for k, v in full.items() if k in keys})
+    # Dọn mồ côi: tổ hợp không còn dòng Fact nào.
+    return {k: v for k, v in out.items() if k in full}
 
 
 # ---------------------------------------------------------------------------
@@ -195,6 +230,25 @@ def build_insert_summary(
     return Statement(query, params)
 
 
+def build_delete_orphan_summary() -> Statement:
+    """``DELETE`` dòng tổng hợp không còn dòng ``fact_orders`` và ``fact_trades`` nào (PA-UC-15)."""
+    sd, ck, mk = (sql.Identifier(c) for c in SUMMARY_KEY)
+    d, c, m = (sql.Identifier(x) for x in _GROUP_COLUMNS)
+    query = sql.SQL(
+        "DELETE FROM {summary} AS s "
+        "WHERE NOT EXISTS (SELECT 1 FROM {orders} AS o "
+        "WHERE o.{d} = s.{sd} AND o.{c} = s.{ck} AND o.{m} = s.{mk}) "
+        "AND NOT EXISTS (SELECT 1 FROM {trades} AS t "
+        "WHERE t.{d} = s.{sd} AND t.{c} = s.{ck} AND t.{m} = s.{mk})"
+    ).format(
+        summary=dwh_table(SUMMARY_TABLE),
+        orders=dwh_table(FACT_ORDERS),
+        trades=dwh_table(FACT_TRADES),
+        sd=sd, ck=ck, mk=mk, d=d, c=c, m=m,
+    )
+    return Statement(query, None)
+
+
 def build_affected_keys(fact_table: str) -> Statement:
     """Tổ hợp bị ảnh hưởng khi upsert Staging_Table của ``fact_table``: tổ hợp mới trong staging
     hợp với tổ hợp hiện tại của các dòng đích cùng Business_Key (dòng sắp bị cập nhật)."""
@@ -246,5 +300,14 @@ def rebuild_summary(
     with conn.cursor() as cur:
         cur.execute(delete.query, delete.params)
         cur.execute(insert.query, insert.params)
+        n = getattr(cur, "rowcount", -1)
+    return max(int(n), 0)
+
+
+def delete_orphan_summary(conn: Any) -> int:
+    """Xóa dòng tổng hợp mồ côi (PA-UC-15); trả số dòng đã xóa. Không commit."""
+    stmt = build_delete_orphan_summary()
+    with conn.cursor() as cur:
+        cur.execute(stmt.query, stmt.params)
         n = getattr(cur, "rowcount", -1)
     return max(int(n), 0)

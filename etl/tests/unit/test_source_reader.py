@@ -113,7 +113,7 @@ def dim_plan(**overrides: Any) -> TablePlan:
 
 
 def build(source: sr.EtlSqlSource, tp: TablePlan, mode: str, **kwargs: Any) -> sr.ExtractStatement:
-    kwargs.setdefault("watermark", WM_VALUE if mode == "INCREMENTAL" else None)
+    kwargs.setdefault("watermark", WM_VALUE if mode in ("INCREMENTAL", "CAPTURE") else None)
     kwargs.setdefault("load_start_date", LSD)
     kwargs.setdefault("date_range", RANGE if mode == "RANGE" else None)
     return sr.build_statement(source, tp, mode=mode, **kwargs)  # type: ignore[arg-type]
@@ -157,6 +157,7 @@ _EXPECTED_BINDS = {
     sr.TEMPLATE_INCREMENTAL: {"wm", "lsd", "limit"},
     sr.TEMPLATE_FULL: {"lsd", "limit"},
     sr.TEMPLATE_RANGE: {"start", "end", "limit"},
+    sr.TEMPLATE_CAPTURE: {"wm", "lb", "chg_wm", "lsd", "limit"},
 }
 
 
@@ -166,7 +167,8 @@ def test_template_body_has_only_keywords_and_placeholders(phase1, source, name):
     assert template.name == name and template.purpose
     assert template.bind_params == _EXPECTED_BINDS[name]
     assert {"schema", "table", "cols", "wm", "page", "bk"} <= template.placeholders
-    assert ("wm_cast" in template.placeholders) == (name == sr.TEMPLATE_INCREMENTAL)
+    assert ("wm_cast" in template.placeholders) == (name in (sr.TEMPLATE_INCREMENTAL, sr.TEMPLATE_CAPTURE))
+    assert ({"chg", "chg_cast"} <= template.placeholders) == (name == sr.TEMPLATE_CAPTURE)
 
     body = template.text
     for ph in template.placeholders:
@@ -194,7 +196,12 @@ def test_template_file_has_no_source_reference(phase1, source, name):
     assert '"' not in raw
     assert phase1.find_source_refs(raw, SYN_SCHEMA, [SYN_FACT, SYN_DIM]) == []
     # Đối chứng: câu lệnh đã ghép (chỉ nằm trong bộ nhớ) thì có tên nguồn.
-    mode = {sr.TEMPLATE_INCREMENTAL: "INCREMENTAL", sr.TEMPLATE_FULL: "FULL", sr.TEMPLATE_RANGE: "RANGE"}[name]
+    mode = {
+        sr.TEMPLATE_INCREMENTAL: "INCREMENTAL",
+        sr.TEMPLATE_FULL: "FULL",
+        sr.TEMPLATE_RANGE: "RANGE",
+        sr.TEMPLATE_CAPTURE: "CAPTURE",
+    }[name]
     rendered = sr.render_final(build(source, fact_plan(), mode))
     assert phase1.find_source_refs(rendered, SYN_SCHEMA, [SYN_FACT]) != []
 
@@ -621,6 +628,94 @@ def test_choose_mode():
     assert sr.choose_mode(wm, None) == "INCREMENTAL"
     assert sr.choose_mode(wm, RANGE) == "RANGE"
     assert sr.choose_mode(None, RANGE) == "RANGE"
+
+
+# ---------------------------------------------------------------------------
+# CAPTURE (dwh-etl-update-capture, Req 4.1, 4.2, 4.5)
+# ---------------------------------------------------------------------------
+
+
+def _capture_policy(tp: TablePlan, lookback_days: int) -> Any:
+    from etl_pipeline.capture import capture_policy
+
+    return capture_policy(tp, lookback_days)
+
+
+def test_choose_mode_with_capture_policy():
+    wm = Watermark(SYN_FACT, "c_wm", "2031-01-01 00:00:00", "TIMESTAMP")
+    on = _capture_policy(fact_plan(), 7)
+    off = _capture_policy(dim_plan(), 7)
+    assert on.enabled and not off.enabled
+    assert sr.choose_mode(wm, None, on) == "CAPTURE"
+    assert sr.choose_mode(wm, None, off) == "INCREMENTAL"
+    assert sr.choose_mode(None, None, on) == "FULL"
+    assert sr.choose_mode(wm, RANGE, on) == "RANGE"
+
+
+def test_sources_have_four_templates_including_capture(source):
+    templates = source.templates()
+    assert len(templates) == 4
+    assert set(templates) == {
+        sr.TEMPLATE_INCREMENTAL, sr.TEMPLATE_FULL, sr.TEMPLATE_RANGE, sr.TEMPLATE_CAPTURE,
+    }
+
+
+def test_capture_template_parses(phase1):
+    template = sr._parse_template(SQL_DIR / f"{sr.TEMPLATE_CAPTURE}.sql")
+    assert template.name == sr.TEMPLATE_CAPTURE and template.purpose
+    assert phase1.catalog.split_statements(template.path.read_text(encoding="utf-8")) == [template.text]
+    assert template.placeholders <= sr.IDENT_PLACEHOLDERS | sr.FRAGMENT_PLACEHOLDERS
+    assert {"chg", "chg_cast", "grain", "wm_cast"} <= template.placeholders
+    assert template.bind_params == {"wm", "lb", "chg_wm", "lsd", "limit"}
+
+
+def test_capture_without_change_column_binds_null_change_watermark(phase1, source):
+    tp = fact_plan()
+    assert tp.change_column is None
+    stmt = build(source, tp, "CAPTURE", lookback=date(2031, 6, 1))
+    assert stmt.template == sr.TEMPLATE_CAPTURE and stmt.mode == "CAPTURE"
+    assert stmt.params == {
+        "wm": WM_VALUE, "lb": "2031-06-01", "chg_wm": None, "lsd": "2030-01-02", "limit": sr.BATCH_SIZE,
+    }
+    text = norm(stmt.text)
+    # Không có Change_Column: {chg} là cột watermark.
+    assert '"c_wm" > CAST(%(chg_wm)s AS timestamp)' in text
+    assert '"c_grain" >= CAST(%(lb)s AS date)' in text
+    assert 'ORDER BY "c_wm" ASC NULLS FIRST, "c_id" ASC NULLS FIRST' in text
+    assert_guard_ok(phase1, sr.render_final(stmt))
+
+
+def test_capture_with_change_column_binds_change_watermark(phase1, source):
+    tp = fact_plan(
+        columns=(*fact_plan().columns, col("c_chg", "timestamp without time zone")),
+        change_column="c_chg",
+    )
+    stmt = build(source, tp, "CAPTURE", change_watermark="2031-07-01 00:00:00")
+    assert stmt.params["chg_wm"] == "2031-07-01 00:00:00" and stmt.params["lb"] is None
+    assert '"c_chg" > CAST(%(chg_wm)s AS timestamp)' in norm(stmt.text)
+    assert_guard_ok(phase1, sr.render_final(stmt))
+
+
+def test_capture_on_table_without_grain_binds_null_lookback(phase1, source):
+    tp = dim_plan()
+    stmt = build(source, tp, "CAPTURE")
+    assert stmt.params["lb"] is None and stmt.params["lsd"] is None and stmt.params["chg_wm"] is None
+    assert '"c_changed" >= CAST(%(lb)s AS date)' in norm(stmt.text)
+    assert_guard_ok(phase1, sr.render_final(stmt))
+    with pytest.raises(ValueError):
+        build(source, tp, "CAPTURE", lookback=date(2031, 6, 1))
+
+
+@pytest.mark.parametrize("watermark", [None, Watermark(SYN_FACT, "c_wm", None, "TIMESTAMP")])
+def test_capture_without_watermark_rejected(source, watermark):
+    with pytest.raises(ValueError):
+        build(source, fact_plan(), "CAPTURE", watermark=watermark)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_capture_only_arguments_rejected_in_other_modes(source, mode):
+    with pytest.raises(ValueError):
+        build(source, fact_plan(), mode, lookback=date(2031, 6, 1))
 
 
 @pytest.mark.parametrize(

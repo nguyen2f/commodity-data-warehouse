@@ -2,7 +2,9 @@
 
 Lệnh:
 
-- ``run``: chạy ETL tăng dần theo watermark (``run_pipeline()``).
+- ``run [--lookback-days N]``: chạy ETL tăng dần theo watermark (``run_pipeline()``). Bảng có
+  Capture_Policy bật được đọc bằng ``CAPTURE``; N (0..90, mặc định 7) là Lookback_Window theo
+  Fact_Grain_Date. N sai → argparse từ chối, exit code 2, không mở kết nối.
 - ``backfill --start-date YYYY-MM-DD --end-date YYYY-MM-DD``: nạp lại theo khoảng ngày; không lùi
   watermark. ``start_date > end_date`` → Job_Run ``FAILED`` trước khi mở kết nối (Req 6.4).
 - ``dwh-start`` / ``dwh-status`` / ``dwh-stop``: vòng đời DWH_Target (Embedded_PG bền), không nạp
@@ -37,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from . import dwh_target as _dwh_target
+from .capture import DEFAULT_LOOKBACK_DAYS, MAX_LOOKBACK_DAYS, validate_lookback_days
 from .config_etl import DwhConfigError
 from .paths import REPO_ROOT, SNAPSHOT_PATH
 from .pipeline import (
@@ -108,6 +111,13 @@ def _iso_date(text: str) -> date:
         raise argparse.ArgumentTypeError("cần ngày dạng YYYY-MM-DD") from None
 
 
+def _lookback_days(text: str) -> int:
+    try:
+        return validate_lookback_days(int(text.strip()))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"cần số nguyên trong 0..{MAX_LOOKBACK_DAYS}") from None
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m etl_pipeline",
@@ -118,7 +128,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", metavar="<lệnh>")
     sub.required = True
-    sub.add_parser("run", help="chạy ETL tăng dần theo watermark")
+    rn = sub.add_parser("run", help="chạy ETL tăng dần theo watermark")
+    rn.add_argument(
+        "--lookback-days",
+        type=_lookback_days,
+        default=DEFAULT_LOOKBACK_DAYS,
+        metavar="N",
+        help=(
+            f"Lookback_Window: số ngày đọc lại theo Fact_Grain_Date ở chế độ CAPTURE "
+            f"(0..{MAX_LOOKBACK_DAYS}, mặc định {DEFAULT_LOOKBACK_DAYS}; 0 tắt)"
+        ),
+    )
     bf = sub.add_parser("backfill", help="nạp lại theo khoảng ngày [start, end]; không lùi watermark")
     bf.add_argument("--start-date", required=True, type=_iso_date, metavar="YYYY-MM-DD")
     bf.add_argument("--end-date", required=True, type=_iso_date, metavar="YYYY-MM-DD")
@@ -240,7 +260,7 @@ def _cmd_run(args: argparse.Namespace, deps: Deps, out: Out) -> int:
         if args.command == "backfill":
             run = run_pipeline_detailed(args.start_date, args.end_date, d)
         else:
-            run = run_pipeline_detailed(deps=d)
+            run = run_pipeline_detailed(deps=d, lookback_days=args.lookback_days)
         _print_result(run, o)
         if getattr(run.target_status, "kind", None) == "EMBEDDED":
             o("Embedded_PG bền vẫn chạy; dừng bằng lệnh dwh-stop.")

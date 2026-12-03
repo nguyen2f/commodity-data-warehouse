@@ -11,6 +11,9 @@
   khi Job_Run không còn ``RUNNING`` (watermark chỉ tiến khi thành công, Req 14.5). Giá trị luôn là
   watermark mới do ``extractor.next_watermark`` tính (không bao giờ nhỏ hơn giá trị cũ); backfill
   không gọi hàm này (Req 6.3).
+- ``update_change_watermark``: upsert ``etl_change_watermark`` theo ``table_name``, cùng quy ước với
+  ``update_watermark`` (không commit, kiểm ``RUNNING`` khi có ``job_id``); giá trị do
+  ``capture.next_change_watermark`` tính nên không lùi; backfill không gọi.
 - ``log_dq``: chèn các ``DqEvent`` với ``job_id`` của Job_Run (Req 14.6); ``record_key`` chỉ là
   khóa nghiệp vụ (L9).
 
@@ -29,7 +32,7 @@ from typing import Any
 from psycopg2 import sql
 
 from ..extractor import max_watermark, next_watermark
-from ..models import JOB_STATUSES, RULE_CODES, WATERMARK_TYPES, DqEvent, Watermark
+from ..models import JOB_STATUSES, RULE_CODES, WATERMARK_TYPES, ChangeWatermark, DqEvent, Watermark
 from ..source_reader import bind_text
 from .common import Statement, etl_table
 
@@ -42,14 +45,17 @@ __all__ = [
     "build_job_status",
     "build_log_dq",
     "build_start_job",
+    "build_update_change_watermark",
     "build_update_watermark",
     "finish_job",
     "log_dq",
     "mask_error",
     "max_watermark",
     "next_watermark",
+    "save_change_watermark",
     "save_watermark",
     "start_job",
+    "update_change_watermark",
     "update_watermark",
 ]
 
@@ -233,6 +239,71 @@ def save_watermark(conn: Any, watermark: Watermark | None, *, job_id: int | None
     update_watermark(
         conn, watermark.table_name, watermark.column, watermark.value, watermark.wm_type, job_id=job_id
     )
+    return True
+
+
+# ---------------------------------------------------------------------------
+# etl_change_watermark (dwh-etl-update-capture, design mục 6)
+# ---------------------------------------------------------------------------
+
+
+def build_update_change_watermark(
+    table_name: str, change_column: str, value: Any, change_type: str
+) -> Statement:
+    """Một câu ``INSERT ... ON CONFLICT (table_name) DO UPDATE`` vào ``etl.etl_change_watermark``.
+
+    Tên bảng ghép bằng ``sql.Identifier``; mọi giá trị là bind param. Giá trị là Change_Watermark mới
+    do ``capture.next_change_watermark`` tính (max của cũ và dòng đã trích xuất, không lùi)."""
+    if not isinstance(table_name, str) or not table_name or len(table_name) > _TABLE_NAME_LEN:
+        raise ValueError("table_name không hợp lệ")
+    if not isinstance(change_column, str) or not change_column or len(change_column) > _TABLE_NAME_LEN:
+        raise ValueError("change_column không hợp lệ")
+    if change_type not in WATERMARK_TYPES:
+        raise ValueError(f"last_change_type phải thuộc {WATERMARK_TYPES}")
+    if value is None:
+        raise ValueError("không ghi Change_Watermark null")
+    text = value if isinstance(value, str) else bind_text(value)
+    query = sql.SQL(
+        "INSERT INTO {t} AS w (table_name, change_column, last_change_value, last_change_type, "
+        "updated_at) VALUES (%(table_name)s, %(change_column)s, %(value)s, %(change_type)s, now()) "
+        "ON CONFLICT (table_name) DO UPDATE SET change_column = EXCLUDED.change_column, "
+        "last_change_value = EXCLUDED.last_change_value, "
+        "last_change_type = EXCLUDED.last_change_type, updated_at = now()"
+    ).format(t=etl_table("etl_change_watermark"))
+    return Statement(
+        query,
+        {"table_name": table_name, "change_column": change_column, "value": text, "change_type": change_type},
+    )
+
+
+def update_change_watermark(
+    conn: Any,
+    table_name: str,
+    change_column: str,
+    value: Any,
+    change_type: str,
+    *,
+    job_id: int | None = None,
+) -> None:
+    """Upsert ``etl.etl_change_watermark`` (Req 5.1, 6.1, 6.4). Không commit: Pipeline gọi trong cùng
+    transaction với ``update_watermark``. Với ``job_id``: Job_Run phải còn ``RUNNING`` (Req 6.5)."""
+    stmt = build_update_change_watermark(table_name, change_column, value, change_type)
+    with conn.cursor() as cur:
+        if job_id is not None:
+            chk = build_job_status(job_id)
+            cur.execute(chk.query, chk.params)
+            row = cur.fetchone()
+            status = None if row is None else (row[0] if not isinstance(row, dict) else next(iter(row.values())))
+            if status != STATUS_RUNNING:
+                raise RuntimeError("Job_Run không ở trạng thái RUNNING; không cập nhật Change_Watermark")
+        cur.execute(stmt.query, stmt.params)
+
+
+def save_change_watermark(conn: Any, cw: ChangeWatermark | None, *, job_id: int | None = None) -> bool:
+    """Ghi ``ChangeWatermark`` (kết quả ``next_change_watermark``); ``None`` hoặc giá trị null → không ghi."""
+    if cw is None or cw.value is None:
+        return False
+    update_change_watermark(conn, cw.table_name, cw.column, cw.value, cw.change_type, job_id=job_id)
     return True
 
 

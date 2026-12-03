@@ -213,7 +213,7 @@ def test_fact_grain_date():
 def test_catalog_checks():
     types = {
         ("dim_item", "item_key"): "bigint",
-        ("dim_item", "item_code"): "character varying(30)",   # khác độ dài
+        ("dim_item", "item_code"): "character varying(10)",   # hẹp hơn nguồn
         ("dim_day", "full_date"): "date",
         ("fact_orders", "trade_date_key"): "integer",
         ("fact_orders", "item_key"): "bigint",
@@ -249,6 +249,30 @@ def test_type_mismatch_precision_and_missing_type_sql():
     }
     got = _codes(check_against_catalog(_mapping(cols), _catalog(types), RAW_SNAPSHOT))
     assert got == {("TYPE_MISMATCH", "dim_item", "kind")}
+
+
+@pytest.mark.parametrize(
+    ("dwh_type", "mismatch"),
+    [
+        ("character varying(20)", False),   # bằng nguồn
+        ("character varying(100)", False),  # nới rộng (PA-UC-14)
+        ("character varying(19)", True),    # hẹp hơn nguồn
+        ("text", True),                     # khác loại kiểu
+        ("character(20)", True),            # không phải character varying
+    ],
+)
+def test_type_mismatch_allows_only_varchar_widening(dwh_type: str, mismatch: bool):
+    types = {
+        ("dim_item", "item_key"): "bigint",
+        ("dim_item", "item_code"): dwh_type,
+        ("dim_item", "item_label"): "character varying(500)",
+        ("dim_day", "full_date"): "date",
+        ("fact_orders", "trade_date_key"): "integer",
+        ("fact_orders", "item_key"): "bigint",
+        ("fact_daily_trading_summary", "order_count"): "bigint",
+    }
+    got = _codes(check_against_catalog(_mapping(), _catalog(types), RAW_SNAPSHOT))
+    assert got == ({("TYPE_MISMATCH", "dim_item", "item_code")} if mismatch else set())
 
 
 def test_non_dwh_tables_ignored_by_catalog_check():
