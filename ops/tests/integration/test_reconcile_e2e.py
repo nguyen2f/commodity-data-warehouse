@@ -3,7 +3,7 @@
 Một Throwaway_PG riêng của module (fixture ``throwaway_pg``, loopback, data dir trong thư mục tạm) đóng
 cả hai vai:
 
-- DWH: Migration_Set ``001``–``007`` áp dụng bằng ``apply_migrations`` của Phase 3; dữ liệu cố định được
+- DWH: Migration_Set ``001``–``009`` áp dụng bằng ``apply_migrations`` của Phase 3; dữ liệu cố định được
   chèn vào ``dwh.*`` và ``etl.*`` bằng một kết nối ghi riêng của test.
 - Nguồn tổng hợp: một schema có tên ghép lúc chạy, mỗi bảng Recon_Manifest một bảng nguồn tổng hợp
   (tên bảng/cột trung tính), cùng Extract_Plan (``TablePlan`` thật của Phase 3) và RowMappings tổng hợp
@@ -255,8 +255,8 @@ def _plan_and_mappings(reused: Any, schema: str, tables: dict[str, SynTable]) ->
 
 
 def _protected_paths() -> list[Path]:
-    migrations = sorted(p for p in MIGRATIONS_DIR.glob("*.sql") if p.name[:3].isdigit() and 1 <= int(p.name[:3]) <= 7)
-    assert [int(p.name[:3]) for p in migrations] == list(range(1, 8))
+    migrations = sorted(p for p in MIGRATIONS_DIR.glob("*.sql") if p.name[:3].isdigit() and 1 <= int(p.name[:3]) <= 9)
+    assert [int(p.name[:3]) for p in migrations] == list(range(1, 10))
     return [
         DISCOVERY_DIR,
         WAREHOUSE_DIR / "dwh_warehouse",

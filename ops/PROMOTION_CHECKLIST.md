@@ -13,7 +13,7 @@ xác nhận thủ công cùng người quản trị môi trường đích.
 - [ ] Dùng một máy chủ PostgreSQL được quản lý thay cho Embedded_PG. Bản đã kiểm trên DEV là
   PostgreSQL 16.
 - [ ] Ghi chú cho dịch vụ PostgreSQL được quản lý: đích có thể chạy major 15, 16 hoặc 17. Major khác 16
-  chỉ được dùng sau khi Migration_Set `001`–`007` đã được kiểm trên chính đích đó (mục 7) trước khi nạp
+  chỉ được dùng sau khi Migration_Set `001`–`009` đã được kiểm trên chính đích đó (mục 7) trước khi nạp
   dữ liệu.
 - [ ] Kết nối tới đích bắt buộc dùng SSL (`sslmode` tối thiểu `require`); không chấp nhận kết nối
   không mã hóa.
@@ -53,7 +53,7 @@ xác nhận thủ công cùng người quản trị môi trường đích.
 
 ## 6. Thứ tự áp dụng Migration_Set
 
-- [ ] Áp dụng đúng thứ tự `001` → `002` → `003` → `004` → `005` → `006` → `007` bằng `apply_migrations`
+- [ ] Áp dụng đúng thứ tự `001` → `002` → `003` → `004` → `005` → `006` → `007` → `008` → `009` bằng `apply_migrations`
   của Phase 3; không áp dụng file lẻ bằng tay.
 - [ ] Không sửa Migration_File đã áp dụng; thay đổi mới là Migration_File mới với số thứ tự kế tiếp.
 

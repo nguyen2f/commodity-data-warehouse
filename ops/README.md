@@ -63,6 +63,11 @@ Quy trình mỗi ngày:
 2. Đọc `ops/local/ops_report.md` (mục 5). Chuỗi `SUCCEEDED` thì không cần làm gì thêm.
 3. Chuỗi `FAILED`: xem bước đầu tiên không `SUCCEEDED`, mở Step_Log của bước đó và tra bảng xử lý sự
    cố ở mục 12.
+4. Xem báo cáo: sau khi chuỗi chạy xong, mở `analytics/local/dashboard/index.html` bằng double-click
+   (Dashboard_HTML, sinh lại ở bước `analytics`). Khi bước `analytics` không `SUCCEEDED`, file có thể còn là
+   bản của lần chạy trước; header "Dữ liệu đến ngày" và "Cập nhật lúc" cho biết dữ liệu của lần nào. Thông
+   tin đối soát nguồn trên dashboard là của lần chạy trước vì bước `analytics` chạy trước
+   `reconcile-source`. Hướng dẫn chi tiết: `analytics/DASHBOARD.md`.
 
 ## 3. Khởi chạy và dừng Persistent_DWH
 
@@ -168,7 +173,7 @@ Backfill là thao tác có chủ đích, không lập lịch và không nằm tr
 1. Bảo đảm không có chuỗi nào đang chạy (không có `ops/local/chain.lock` của tiến trình còn sống).
 2. `dwh_ops dwh-ensure`.
 3. Trong thư mục `etl`: `etl_pipeline backfill --start-date YYYY-MM-DD --end-date YYYY-MM-DD`.
-   Backfill không lùi watermark.
+   Backfill không lùi watermark và không ghi `etl.etl_change_watermark` (Change_Watermark).
 4. Trong thư mục `analytics`: `dwh_analytics run` để cập nhật lớp phân tích.
 5. Trong thư mục `ops`: `dwh_ops reconcile-source`, rồi đọc Source_Reconciliation_File.
 
@@ -214,6 +219,7 @@ Toàn bộ file dưới đây là Local_Only_Artifact, bị `.gitignore` bỏ qu
 | `ops/local/scheduler/` | Scheduler_Definition và Registration_Helper |
 | `docs/OPERATION_GUIDE.md` | Hướng dẫn kèm chi tiết cục bộ |
 | `etl/local/run.log` | Log của Phase 3 |
+| `analytics/local/dashboard/index.html` | Dashboard_HTML, sinh lại mỗi lần chạy bước `analytics` (chứa tên thành viên, không chia sẻ ra ngoài máy) |
 | `analytics/local/` | Báo cáo và Reconciliation_File của Phase 4 |
 
 Ops_Tool không tự xóa Step_Log cũ. Health_Checker báo dung lượng `ops/local/`; Data_Engineer tự dọn
@@ -275,6 +281,13 @@ Trên Linux, thay Persistent_DWH bằng đích PostgreSQL được quản lý th
 - **Watermark của bảng không có Fact_Grain_Date**: bảng nguồn không có cột ngày quyết định việc nạp phải
   dùng watermark kiểu `TIMESTAMP`, vì câu tổng hợp nguồn của Phase 5 và câu trích xuất của Phase 3 so
   cột watermark với một giá trị ngày (Load_Start_Date).
+- **Dòng nguồn được cập nhật muộn (chế độ `CAPTURE`)**: bước `etl` chạy `etl_pipeline run`, mặc định
+  `--lookback-days 7` (cho phép 0..90). Bảng có Change_Column, hoặc có Fact_Grain_Date khi N > 0, được trích
+  xuất ở chế độ `CAPTURE`: đọc lại dòng mới hơn watermark, dòng có ngày nghiệp vụ trong Lookback_Window và dòng
+  có Change_Column mới hơn Change_Watermark, rồi nạp idempotent. Change_Watermark mỗi bảng lưu trong
+  `etl.etl_change_watermark` (Migration_File `008`), ghi cùng transaction với watermark chính và chỉ
+  tiến. Cập nhật cũ hơn Lookback_Window ở bảng không có Change_Column chỉ được sửa bằng backfill (mục 6).
+  Logic đối soát của `reconcile-source` không đổi.
 - **Một máy, một chuỗi**: Run_Lock và `IgnoreNew` chỉ chống chạy chồng trên cùng máy.
 
 ## 12. Xử lý sự cố theo mã thoát

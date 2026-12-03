@@ -1,6 +1,6 @@
 """Integration test ``health.collect`` / ``run_health`` trên Throwaway_PG (task 6.3).
 
-Throwaway_PG được áp dụng Migration_Set ``001``–``007`` bằng ``apply_migrations`` của Phase 3, rồi chèn
+Throwaway_PG được áp dụng Migration_Set ``001``–``009`` bằng ``apply_migrations`` của Phase 3, rồi chèn
 dữ liệu cố định vào ``etl.etl_job_log``, ``etl.etl_watermark``, ``etl.data_quality_log`` bằng một kết
 nối ghi riêng của test. ``collect`` (qua ``LocalDwhDeps`` trỏ Throwaway_PG) phải đọc đúng Job_Run
 ``SUCCEEDED`` gần nhất, Job_Run gần nhất theo ``start_time``, watermark và số dòng DQ theo
