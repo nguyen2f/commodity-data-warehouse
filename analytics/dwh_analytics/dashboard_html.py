@@ -9,6 +9,13 @@ dwh-html-dashboard, design mục 4 (Req 2, 3). Mọi hàm trừ ``load_assets`` 
 - CSP ``default-src 'none'`` với ``script-src``/``style-src`` theo băm ``sha256`` của đúng nội dung
   mỗi khối nội tuyến (D3). Data_Block không thực thi nên không cần băm.
 - ``audit_html`` là bộ kiểm tĩnh dùng chung cho test và task chạy thật.
+
+dwh-dashboard-ui, design mục 3 (Req 3, 4, 5): ``_BODY`` là Shell mới gồm skip link tới ``#main``,
+header ``.appbar`` (Env_Badge_Slot ``#hdr-env`` rỗng, meta chip ``#hdr-anchor``, ``#hdr-updated``,
+``#hdr-generated``), ``#banners``, Filter_Toolbar ``form#filters.toolbar`` (4 radio ``preset``,
+``#f-start``, ``#f-end``, ``#f-apply``, ``#f-reset``, ``#f-context``, ``#f-summary``) và ``main#main``
+chứa ``nav#tabs`` (3 nút ``#tabbtn-*`` có ``aria-controls``, roving ``tabindex``) cùng 3 panel
+``#tab-*`` có ``aria-labelledby``. ``_HEAD``, ``render_dashboard``, ``audit_html`` và CSP không đổi.
 """
 
 from __future__ import annotations
@@ -189,30 +196,50 @@ _HEAD = (
 _BODY = (
     "</style></head>\n"
     "<body>\n"
-    '<header id="hdr"><h1>Dashboard DWH</h1>\n'
-    '<dl><dt>Dữ liệu đến ngày</dt><dd id="hdr-anchor"></dd>'
-    '<dt>Cập nhật lúc</dt><dd id="hdr-updated"></dd>'
-    '<dt>Dashboard sinh lúc</dt><dd id="hdr-generated"></dd></dl></header>\n'
-    '<div id="banners" role="status"></div>\n'
-    '<form id="filters">\n'
-    '<fieldset id="f-preset"><legend>Khoảng ngày</legend>'
-    '<label class="chk"><input type="radio" name="preset" value="7">7 ngày</label>'
-    '<label class="chk"><input type="radio" name="preset" value="30" checked>30 ngày</label>'
-    '<label class="chk"><input type="radio" name="preset" value="90">90 ngày</label>'
-    '<label class="chk"><input type="radio" name="preset" value="all">Tất cả</label>'
+    '<a class="skip-link" href="#main">Bỏ qua tới nội dung</a>\n'
+    '<header id="hdr" class="appbar">\n'
+    '<div class="brand"><h1>Dashboard DWH</h1><span class="subtitle">Commodity Exchange &amp; CCP</span>'
+    '<span id="hdr-env" class="env-badge"></span></div>\n'
+    '<ul class="meta" aria-label="Thông tin dữ liệu">\n'
+    '<li class="chip"><span class="chip-label">Dữ liệu đến ngày</span> '
+    '<span id="hdr-anchor" class="chip-value"></span></li>\n'
+    '<li class="chip"><span class="chip-label">Cập nhật lúc</span> '
+    '<span id="hdr-updated" class="chip-value"></span></li>\n'
+    '<li class="chip"><span class="chip-label">Dashboard sinh lúc</span> '
+    '<span id="hdr-generated" class="chip-value"></span></li>\n'
+    "</ul></header>\n"
+    '<div id="banners" class="banners" role="status"></div>\n'
+    '<form id="filters" class="toolbar" aria-label="Bộ lọc">\n'
+    '<div class="toolbar-row">\n'
+    '<fieldset id="f-preset" class="segmented"><legend class="sr-only">Khoảng ngày</legend>\n'
+    '<label class="seg"><input type="radio" name="preset" value="7"><span>7 ngày</span></label>\n'
+    '<label class="seg"><input type="radio" name="preset" value="30" checked><span>30 ngày</span></label>\n'
+    '<label class="seg"><input type="radio" name="preset" value="90"><span>90 ngày</span></label>\n'
+    '<label class="seg"><input type="radio" name="preset" value="all"><span>Tất cả</span></label>\n'
     "</fieldset>\n"
-    '<label class="pick">Từ ngày <input type="date" id="f-start" name="start"></label>\n'
-    '<label class="pick">Đến ngày <input type="date" id="f-end" name="end"></label>\n'
-    '<button type="button" id="f-apply">Áp dụng</button>\n'
+    '<label class="field"><span class="field-label">Từ ngày</span>'
+    '<input type="date" id="f-start" name="start"></label>\n'
+    '<label class="field"><span class="field-label">Đến ngày</span>'
+    '<input type="date" id="f-end" name="end"></label>\n'
+    '<button type="button" id="f-apply" class="btn btn-primary">Áp dụng</button>\n'
+    '<button type="button" id="f-reset" class="btn btn-ghost">Đặt lại</button>\n'
+    "</div>\n"
+    '<div id="f-context" class="toolbar-row context"></div>\n'
+    '<p id="f-summary" class="summary" aria-live="polite"></p>\n'
     "</form>\n"
-    '<nav id="tabs" role="tablist">'
-    '<button type="button" role="tab" aria-selected="true">Tổng quan thị trường</button>'
-    '<button type="button" role="tab" aria-selected="false">Phân tích thành viên</button>'
-    '<button type="button" role="tab" aria-selected="false">Chi tiết hợp đồng</button>'
+    '<main id="main">\n'
+    '<nav id="tabs" class="tabs" role="tablist" aria-label="Trang báo cáo">'
+    '<button type="button" role="tab" id="tabbtn-overview" aria-controls="tab-overview" '
+    'aria-selected="true" tabindex="0">Tổng quan thị trường</button>'
+    '<button type="button" role="tab" id="tabbtn-members" aria-controls="tab-members" '
+    'aria-selected="false" tabindex="-1">Phân tích thành viên</button>'
+    '<button type="button" role="tab" id="tabbtn-contracts" aria-controls="tab-contracts" '
+    'aria-selected="false" tabindex="-1">Chi tiết hợp đồng</button>'
     "</nav>\n"
-    '<section id="tab-overview" role="tabpanel"></section>\n'
-    '<section id="tab-members" role="tabpanel" hidden></section>\n'
-    '<section id="tab-contracts" role="tabpanel" hidden></section>\n'
+    '<section id="tab-overview" role="tabpanel" aria-labelledby="tabbtn-overview"></section>\n'
+    '<section id="tab-members" role="tabpanel" aria-labelledby="tabbtn-members" hidden></section>\n'
+    '<section id="tab-contracts" role="tabpanel" aria-labelledby="tabbtn-contracts" hidden></section>\n'
+    "</main>\n"
     "<noscript>Cần bật JavaScript để xem dashboard.</noscript>\n"
     f'<script type="application/json" id="{DATA_BLOCK_ID}">'
 )

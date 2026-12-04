@@ -138,11 +138,14 @@ class _Collector(HTMLParser):
         self.tabs: list[list[str]] = []
         self.presets: list[dict[str, str]] = []
         self.csp: list[str] = []
+        self.ids: list[str] = []
         self._buf: list[str] | None = None
         self._tab: list[str] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         a = {k: ("" if v is None else v) for k, v in attrs}
+        if "id" in a:
+            self.ids.append(a["id"])
         if tag == "meta" and a.get("http-equiv", "").lower() == "content-security-policy":
             self.csp.append(a.get("content", ""))
         if tag == "script":
@@ -220,6 +223,14 @@ def test_tabs_and_default_preset(sample_html: str) -> None:
     assert values == ["7", "30", "90", "all"]
     checked = [a.get("value") for a in p.presets if "checked" in a]
     assert checked == ["30"]
+
+
+@pytest.mark.parametrize("element_id", ["f-reset", "hdr-env"])
+def test_shell_has_exactly_one_new_id(sample_html: str, element_id: str) -> None:
+    """Shell mới (dwh-dashboard-ui, Req 3, 4, 17.7): đúng một nút Đặt lại và một Env_Badge."""
+    p = _parse(sample_html)
+    assert p.ids.count(element_id) == 1
+    assert sample_html.count(f'id="{element_id}"') == 1
 
 
 def test_single_utf8_file_with_inline_assets(sample_html: str, assets: Assets) -> None:

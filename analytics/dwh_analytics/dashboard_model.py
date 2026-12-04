@@ -43,22 +43,30 @@ __all__ = [
     "NULL_TEXT",
     "PRESET_DAYS",
     "Range",
+    "close_series",
     "compare_utf16",
     "csv_number",
     "daily_series",
     "date_to_key",
     "fmt_number",
+    "fmt_percent",
     "group_slices",
     "in_range",
     "key_to_date",
     "matches_search",
     "member_rows",
+    "nice_ticks",
+    "ohlc_direction",
     "ohlc_rows",
     "overview",
+    "pct_change",
+    "prev_range",
     "resolve_range",
     "round6",
     "scatter",
+    "shares",
     "sort_rows",
+    "tick_indices",
     "to_csv",
     "top10",
 ]
@@ -468,3 +476,133 @@ def to_csv(headers: Sequence[str], rows: Sequence[Sequence[Any]]) -> str:
     """
     lines = [_csv_line(headers)] + [_csv_line(row) for row in rows]
     return "\ufeff" + "".join(line + "\r\n" for line in lines)
+
+
+# ---------------------------------------------------------------------------
+# Display_Function (dwh-dashboard-ui, Req 16; PA-UI-07)
+#
+# Hàm thuần phục vụ hiển thị; bản JS cùng tên camelCase trong ``dashboard_core.js`` dùng cùng thứ
+# tự phép tính (double IEEE 754) để differential test (Property 9) so bằng tuyệt đối qua JSON.
+# ---------------------------------------------------------------------------
+
+
+def prev_range(r: Range | str | None) -> Range | None:
+    """Previous_Range: khoảng liền trước ``r`` cùng số ngày lịch, kết thúc ngay trước ``r.lo``.
+
+    ``None`` khi ``r`` không phải ``Range`` (gồm ``INVALID``), có biên ``None``, ``lo > hi``, biên
+    không phải ngày hợp lệ, hoặc kết quả ra ngoài năm 1..9999 (JS: ``addDays`` ném ``RangeError``).
+    """
+    if not isinstance(r, Range) or r.lo is None or r.hi is None:
+        return None
+    lo, hi = key_to_date(r.lo), key_to_date(r.hi)
+    if lo is None or hi is None or hi < lo:
+        return None
+    n = (hi - lo).days + 1
+    try:
+        return Range(date_to_key(lo - timedelta(days=n)), date_to_key(lo - timedelta(days=1)), False)
+    except OverflowError:
+        return None
+
+
+def pct_change(cur: float | None, prev: float | None) -> float | None:
+    """Thay đổi tương đối ``round6((cur − prev) / |prev|)``; ``None`` khi có NULL/không hữu hạn hoặc ``prev = 0``.
+
+    Tỷ số không hữu hạn hoặc ``|tỷ số| ≥ 1e302`` (``round6`` tràn số) cũng cho ``None``, kiểm trước
+    ``round6`` (JS ``pctChange`` cùng quy tắc).
+    """
+    if not _is_number(cur) or not _is_number(prev):
+        return None
+    c, p = float(cur), float(prev)
+    if not (math.isfinite(c) and math.isfinite(p)) or p == 0:
+        return None
+    q = (c - p) / abs(p)
+    if not math.isfinite(q) or abs(q) >= 1e302:
+        return None
+    v = round6(q)
+    return v if math.isfinite(v) else None
+
+
+def fmt_percent(x: float | None) -> str:
+    """Tỷ lệ -> phần trăm kiểu Việt Nam, 1 chữ số thập phân, có dấu (``+12,5%``, ``-3%``, ``0%``).
+
+    Làm tròn như ``Math.abs(v).toFixed(1)`` (nửa xa 0 trên giá trị nhị phân chính xác); NULL, không
+    hữu hạn hoặc ``|x · 100| ≥ 1e15`` -> ``—``.
+    """
+    if not _is_number(x):
+        return NULL_TEXT
+    v = float(x) * 100
+    if not math.isfinite(v) or abs(v) >= 1e15:
+        return NULL_TEXT
+    d = Decimal(abs(v)).quantize(Decimal("0.1"), ROUND_HALF_UP, _DEC_CTX)
+    if d == 0:
+        return "0%"
+    whole, _, frac = format(d, "f").partition(".")
+    return ("+" if v > 0 else "-") + _group3(whole) + ("" if frac == "0" else "," + frac) + "%"
+
+
+def nice_ticks(m: float, count: int = 4) -> list[float]:
+    """Vạch trục ``[0, step, …, n·step]`` với ``step = d · 10^k`` (``d`` thuộc 1, 2, 2,5, 5), phủ ``m``.
+
+    ``count`` cắt về số nguyên (như ``Math.trunc``) rồi kẹp vào 1..20; ``m`` không dương hoặc không
+    hữu hạn -> ``[0, 1]``.
+    """
+    count = min(max(int(count), 1), 20)
+    if not _is_number(m) or not math.isfinite(m) or m <= 0:
+        return [0.0, 1.0]
+    raw = m / count
+    mag = 1.0
+    while mag * 10 <= raw:
+        mag *= 10
+    while mag > raw:
+        mag /= 10
+    step = 10 * mag
+    for d in (1, 2, 2.5, 5):
+        if d * mag >= raw:
+            step = d * mag
+            break
+    n = math.ceil(m / step)
+    if n * step < m:
+        n += 1
+    return [i * step for i in range(n + 1)]
+
+
+def tick_indices(n: int, k: int) -> list[int]:
+    """Tối đa ``k`` chỉ số trải đều trên ``[0, n)``, gồm ``0`` và ``n − 1`` (làm tròn nửa lên, số nguyên)."""
+    if n <= 0 or k <= 0:
+        return []
+    if n == 1 or k == 1:
+        return [0]
+    kk = min(k, n)
+    return [(i * (n - 1) * 2 + (kk - 1)) // (2 * (kk - 1)) for i in range(kk)]
+
+
+def close_series(ohlc: Sequence[Sequence[Any]], r: Range | str, contract_idx: int | None) -> list[list[Any]]:
+    """``[date_key, close]`` của hợp đồng ``contract_idx`` trong ``r`` (bỏ ``-1``, bỏ ``close`` NULL), ngày tăng dần ổn định."""
+    if contract_idx is None or not isinstance(r, Range):
+        return []
+    out = [
+        [row[0], row[5]] for row in ohlc
+        if row[1] == contract_idx and row[0] != UNKNOWN_DATE_KEY and in_range(row[0], r) and _is_number(row[5])
+    ]
+    return sorted(out, key=lambda p: p[0])
+
+
+def ohlc_direction(open_: float | None, close: float | None) -> str | None:
+    """Chiều giá: ``up`` khi ``close > open``, ``down`` khi ``close < open``, ``flat`` khi bằng, ``None`` khi có NULL."""
+    if not _is_number(open_) or not _is_number(close):
+        return None
+    return "up" if close > open_ else "down" if close < open_ else "flat"
+
+
+def shares(values: Sequence[Any]) -> list[float | None]:
+    """Tỷ trọng ``round6(max(v, 0) / tổng phần dương)`` (cộng theo thứ tự); tổng không dương -> toàn ``None``.
+
+    Giá trị không phải số hữu hạn tính là ``0``.
+    """
+    pos = [max(float(v), 0.0) if _is_number(v) else 0.0 for v in values]
+    total = 0.0
+    for p in pos:
+        total += p
+    if not total > 0:
+        return [None] * len(pos)
+    return [round6(p / total) for p in pos]

@@ -156,6 +156,104 @@ Dashboard_HTML hiển thị tên thành viên. Đây là dữ liệu nội bộ 
   số nên không bị ảnh hưởng.
 - **Bộ lọc nhóm**: không áp cho thẻ KPI và biểu đồ đường (mục 6).
 - **Không kiểm tự động trên trình duyệt**: repo không có công cụ tự động hóa trình duyệt. Lõi tính toán
-  JavaScript được test bằng cách so với mô hình Python trong `node`; phần giao diện chỉ được kiểm tĩnh.
-  Sau mỗi thay đổi mã dashboard, mở file và xem bằng mắt.
+  JavaScript được test bằng cách so với mô hình Python trong `node`; phần giao diện được kiểm tĩnh và
+  chạy smoke test trong `node` trên một DOM giả lập, nên bố cục, màu và cách trình duyệt thật vẽ trang
+  không được kiểm. Sau mỗi thay đổi mã dashboard, mở file và xem bằng mắt.
 - **Không tự làm mới**: trang không tự tải lại dữ liệu; sinh lại file rồi bấm F5.
+
+## 11. Giao diện và phím tắt
+
+### Bố cục
+
+- **Header**: tên dashboard, ba ô thông tin của mục 4 và một ô nhãn môi trường. Nhãn môi trường
+  (ví dụ DEV, STG, UAT, viết hoa, tối đa 16 ký tự) chỉ hiện khi dữ liệu nhúng có thông tin môi trường;
+  khi không có thì ô này ẩn hoàn toàn. Hiện tại dữ liệu chưa mang thông tin này nên nhãn chưa hiện.
+- **Banner** của mục 8 nằm ngay dưới header, có biểu tượng theo mức: thông tin, cảnh báo, lỗi.
+- **Thanh bộ lọc** (Filter_Toolbar) dính ở đầu trang khi cuộn, gồm:
+  - Bốn nút khoảng ngày: 7 ngày, 30 ngày, 90 ngày, Tất cả. Bấm là áp dụng ngay, ô Từ ngày và Đến ngày
+    hiện khoảng tương ứng.
+  - Ô "Từ ngày", "Đến ngày" và nút "Áp dụng" cho khoảng tự chọn. Để trống
+    cả hai ô rồi bấm "Áp dụng" thì giữ nút khoảng ngày đang chọn.
+  - Nút "Đặt lại": về khoảng mặc định (30 ngày, hoặc Tất cả khi không có Anchor_Date), ô Từ ngày và Đến
+    ngày hiện lại khoảng mặc định đó, bỏ chọn nhóm hàng hóa, xóa ô tìm thành viên, bỏ chọn hợp đồng và
+    mã hàng hóa, bỏ thứ tự sắp xếp của các bảng. Tab đang mở giữ nguyên.
+  - Hàng bộ lọc theo tab, đổi khi chuyển tab: tab Tổng quan có các nút nhóm hàng hóa bật/tắt (mặc định
+    bật tất cả); tab Thành viên có ô tìm thành viên (lọc sau khi ngừng gõ khoảng 0,2 giây); tab Hợp đồng
+    có hai danh sách chọn Hợp đồng và Mã hàng hóa. Lựa chọn được giữ khi chuyển qua lại giữa các tab.
+  - Dòng tóm tắt bộ lọc đang áp dụng: khoảng ngày (hoặc "tất cả (gồm dòng không xác định ngày)"), số
+    nhóm đã chọn trên tổng số nhóm, chuỗi tìm, hợp đồng và mã hàng hóa đã chọn.
+- **Ba tab** của mục 5 nằm dưới thanh bộ lọc.
+
+### Thẻ KPI và dòng phụ "so với kỳ trước"
+
+Mỗi thẻ KPI có một dòng phụ so sánh với kỳ trước. Kỳ trước là khoảng ngày liền trước khoảng đang xem,
+cùng số ngày lịch. Ví dụ xem 30 ngày thì kỳ trước là 30 ngày ngay trước ngày bắt đầu.
+
+- Dòng phụ ghi "▲ so với kỳ trước: +12,5%" khi tăng, "▼ so với kỳ trước: -3%" khi giảm, "so với kỳ
+  trước: 0%" khi bằng. Phần trăm có 1 chữ số thập phân. Tăng tô màu xanh, giảm tô màu đỏ; riêng
+  Order-to-Trade Ratio không tô màu vì tăng hay giảm không mang nghĩa tốt hay xấu.
+- "Kỳ trước: không có dữ liệu" khi giá trị kỳ trước bằng 0 hoặc không có, hoặc khoảng ngày thiếu một
+  đầu mút.
+- Ở khoảng Tất cả, dòng phụ ghi "Toàn bộ dữ liệu" và không so sánh.
+
+### Biểu đồ
+
+- **Khối lượng khớp theo ngày** (tab Tổng quan): biểu đồ vùng có lưới ngang, nhãn trục số và nhãn ngày
+  dạng ngày/tháng. Khi khoảng ngày có tối đa 60 ngày, mỗi ngày có một chấm.
+- **Phân bổ theo nhóm hàng hóa**: donut, giữa vòng là tổng khối lượng khớp lệnh. Chú thích bên cạnh ghi
+  từng nhóm với khối lượng và tỷ trọng (ví dụ "42,5%", không có dấu "+").
+- **Top 10 thành viên**: thanh ngang khối lượng khớp lệnh, kèm giá trị ở cuối thanh. Dưới mỗi thanh có
+  một thanh mảnh chia tỷ lệ Mua/Bán theo khối lượng khớp Mua và Bán; thanh mảnh màu xám khi không có số
+  Mua/Bán. Rê chuột lên mã thành viên để xem tên.
+- **Số lệnh so với Số lệnh khớp** (phân tán): mỗi chấm là một thành viên, chấm màu khác là thành viên
+  không xác định. Đường nét đứt là đường chéo Số lệnh khớp = Số lệnh; chấm càng xa dưới đường chéo thì
+  tỷ lệ lệnh khớp càng thấp.
+- **Giá đóng cửa** (tab Chi tiết hợp đồng): chọn một hợp đồng trong danh sách Hợp đồng để xem biểu đồ
+  đường giá đóng cửa theo ngày. Khi chưa chọn, ô này ghi "Chọn một hợp đồng để xem biểu đồ giá đóng cửa".
+
+Tooltip biểu đồ:
+
+- Biểu đồ khối lượng theo ngày và biểu đồ giá đóng cửa: rê chuột trên vùng vẽ để xem ngày (dạng
+  DD/MM/YYYY) và giá trị. Bằng bàn phím: bấm Tab tới biểu đồ, rồi dùng phím mũi tên trái/phải để đi từng
+  ngày, Home về ngày đầu, End tới ngày cuối. Rời chuột hoặc rời focus thì tooltip ẩn.
+- Biểu đồ phân tán: rê chuột lên chấm, hoặc bấm Tab qua từng chấm, để xem mã thành viên, Số lệnh và Số
+  lệnh khớp.
+- Donut và Top 10: rê chuột lên lát hoặc thanh để xem nhãn và giá trị (tooltip của trình duyệt).
+
+### Bảng OHLC: cột "Chiều" và Xuất CSV
+
+Bảng OHLC có thêm cột "Chiều" so giá đóng cửa với giá mở cửa của cùng dòng: ▲ khi đóng cửa cao hơn,
+▼ khi thấp hơn, ■ khi bằng, `—` khi thiếu một trong hai giá. Ô "Giá đóng cửa" và "Chiều" tô màu tăng
+hoặc giảm. Khi Xuất CSV, cột "Chiều" ghi `up`, `down`, `flat` hoặc để trống, theo quy cách CSV của mục 7.
+
+Mỗi bảng có ô đếm số dòng đang hiển thị cạnh nút "Xuất CSV". Cột đang sắp xếp có dấu ▲ (tăng dần) hoặc
+▼ (giảm dần) ở tiêu đề.
+
+### Bàn phím
+
+| Phím | Ở đâu | Tác dụng |
+|---|---|---|
+| Tab, Shift+Tab | Toàn trang | Đi qua liên kết "Bỏ qua tới nội dung", bộ lọc, tab, biểu đồ, bảng. Phần tử có focus có viền rõ |
+| Mũi tên trái/phải | Tab đang có focus | Chuyển sang tab trước/sau, vòng lại ở hai đầu |
+| Home, End | Tab đang có focus | Chuyển tới tab đầu, tab cuối |
+| Mũi tên trái/phải, Home, End | Biểu đồ đường đang có focus | Đi từng ngày, về ngày đầu, tới ngày cuối (tooltip) |
+| Enter, Space | Nút nhóm hàng hóa | Bật/tắt nhóm. Trình đọc màn hình đọc được trạng thái bật/tắt của nút |
+| Enter, Space | Nút "Áp dụng", "Đặt lại", "Xuất CSV", tiêu đề cột | Như bấm chuột |
+
+### Chế độ tối
+
+Dashboard tự theo cài đặt sáng/tối của hệ điều hành (Windows: Settings > Personalization > Colors >
+Choose your mode), không có nút chuyển trong trang. Đổi cài đặt rồi bấm F5 nếu trình duyệt chưa tự đổi.
+Khi hệ điều hành bật giảm chuyển động, hiệu ứng chuyển của trang cũng tắt.
+
+### In
+
+Bấm Ctrl+P để in tab đang mở. Bản in bỏ nút, ô nhập, thanh tab và tooltip; giữ header, banner, dòng
+tóm tắt bộ lọc (để biết bản in dùng khoảng ngày nào), thẻ KPI, biểu đồ và toàn bộ dòng của bảng (không
+cắt theo khung cuộn). Muốn in tab khác thì mở tab đó rồi in lại.
+
+### Kích thước màn hình
+
+Giao diện được thiết kế cho màn hình 1366×768 trở lên và vẫn dùng được ở chiều rộng khoảng 1024 px.
+Khi cửa sổ hẹp lại, thẻ KPI xuống 3 rồi 2 cột, các biểu đồ đặt cạnh nhau chuyển thành xếp chồng. Bảng
+rộng hơn màn hình thì cuộn ngang trong khung bảng.

@@ -476,6 +476,104 @@ var DashCore = (function () {
     return out;
   }
 
+  /* ------------------------------------------------------------------------- */
+  /* Display_Function (dwh-dashboard-ui, Req 16): bản JS của các hàm Python cùng tên, */
+  /* cùng thứ tự phép tính để kết quả double trùng khớp (differential test, Property 9). */
+  /* ------------------------------------------------------------------------- */
+
+  /** Previous_Range: khoảng liền trước r cùng số ngày lịch; null khi không xác định (Python prev_range). */
+  function prevRange(r) {
+    if (!r || typeof r !== "object" || r.lo === null || r.hi === null || r.lo === undefined || r.hi === undefined) return null;
+    var lo = keyToDate(r.lo), hi = keyToDate(r.hi);
+    if (lo === null || hi === null || hi < lo) return null;
+    var n = hi - lo + 1;
+    try {
+      return makeRange(dateToKey(addDays(lo, -n)), dateToKey(addDays(lo, -1)), false);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** round6((cur - prev) / |prev|); null khi có NULL/không hữu hạn, prev = 0, hoặc tỷ số không hữu hạn / |tỷ số| >= 1e302 (Python pct_change). */
+  function pctChange(cur, prev) {
+    if (!isNumber(cur) || !isNumber(prev) || prev === 0) return null;
+    var q = (cur - prev) / Math.abs(prev);
+    if (!isFinite(q) || Math.abs(q) >= 1e302) return null;
+    var v = round6(q);
+    return isFinite(v) ? v : null;
+  }
+
+  /** Tỷ lệ -> phần trăm kiểu Việt Nam, 1 chữ số thập phân, có dấu; NULL hoặc |x*100| >= 1e15 -> "—". */
+  function fmtPercent(x) {
+    if (!isNumber(x)) return NULL_TEXT;
+    var v = x * 100;
+    if (!isFinite(v) || Math.abs(v) >= 1e15) return NULL_TEXT;
+    var s = Math.abs(v).toFixed(1);
+    if (s === "0.0") return "0%";
+    var parts = s.split(".");
+    return (v > 0 ? "+" : "-") + group3(parts[0]) + (parts[1] === "0" ? "" : "," + parts[1]) + "%";
+  }
+
+  /** Vạch trục [0, step, ..., n*step], step = d * 10^k với d thuộc 1, 2, 2.5, 5 (Python nice_ticks). */
+  function niceTicks(m, count) {
+    if (count === undefined) count = 4;
+    count = Math.min(Math.max(Math.trunc(count), 1), 20);
+    if (!isNumber(m) || m <= 0) return [0, 1];
+    var raw = m / count, mag = 1;
+    while (mag * 10 <= raw) mag *= 10;
+    while (mag > raw) mag /= 10;
+    var step = 10 * mag, ds = [1, 2, 2.5, 5];
+    for (var i = 0; i < ds.length; i++) {
+      if (ds[i] * mag >= raw) { step = ds[i] * mag; break; }
+    }
+    var n = Math.ceil(m / step);
+    if (n * step < m) n += 1;
+    var out = [];
+    for (var j = 0; j <= n; j++) out.push(j * step);
+    return out;
+  }
+
+  /** Tối đa k chỉ số trải đều trên [0, n), gồm 0 và n - 1 (Python tick_indices). */
+  function tickIndices(n, k) {
+    if (n <= 0 || k <= 0) return [];
+    if (n === 1 || k === 1) return [0];
+    var kk = Math.min(k, n), out = [];
+    for (var i = 0; i < kk; i++) out.push(Math.floor((i * (n - 1) * 2 + (kk - 1)) / (2 * (kk - 1))));
+    return out;
+  }
+
+  /** [[date_key, close], ...] của hợp đồng trong r, bỏ -1 và close NULL, ngày tăng dần ổn định (Python close_series). */
+  function closeSeries(ohlc, r, contractIdx) {
+    if (contractIdx === null || contractIdx === undefined || !r || typeof r !== "object") return [];
+    var out = [];
+    for (var i = 0; i < ohlc.length; i++) {
+      var row = ohlc[i];
+      if (row[1] === contractIdx && row[0] !== UNKNOWN_DATE_KEY && inRange(row[0], r) && isNumber(row[5])) {
+        out.push({ p: [row[0], row[5]], pos: i });
+      }
+    }
+    out.sort(function (a, b) {
+      var c = cmpNum(a.p[0], b.p[0]);
+      return c !== 0 ? c : a.pos - b.pos;
+    });
+    return out.map(function (x) { return x.p; });
+  }
+
+  /** "up" / "down" / "flat" theo close so với open; null khi có NULL (Python ohlc_direction). */
+  function ohlcDirection(open, close) {
+    if (!isNumber(open) || !isNumber(close)) return null;
+    return close > open ? "up" : (close < open ? "down" : "flat");
+  }
+
+  /** Tỷ trọng round6(max(v, 0) / tổng phần dương), cộng theo thứ tự; tổng không dương -> toàn null (Python shares). */
+  function shares(values) {
+    var pos = values.map(function (v) { return isNumber(v) ? Math.max(v, 0) : 0; });
+    var total = 0;
+    for (var i = 0; i < pos.length; i++) total += pos[i];
+    if (!(total > 0)) return pos.map(function () { return null; });
+    return pos.map(function (p) { return round6(p / total); });
+  }
+
   return {
     INVALID: INVALID,
     NULL_TEXT: NULL_TEXT,
@@ -499,7 +597,15 @@ var DashCore = (function () {
     csvNumber: csvNumber,
     toCsv: toCsv,
     matchesSearch: matchesSearch,
-    compareUtf16: compareUtf16
+    compareUtf16: compareUtf16,
+    prevRange: prevRange,
+    pctChange: pctChange,
+    fmtPercent: fmtPercent,
+    niceTicks: niceTicks,
+    tickIndices: tickIndices,
+    closeSeries: closeSeries,
+    ohlcDirection: ohlcDirection,
+    shares: shares
   };
 })();
 

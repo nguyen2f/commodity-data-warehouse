@@ -101,6 +101,26 @@ def test_dashboard_doc_has_required_topics() -> None:
     assert "double" in limits
     assert "Data_Cap" in limits
     assert "trình duyệt" in limits
+    # Giao diện có smoke test trên DOM giả lập (dwh-dashboard-ui), không còn "chỉ được kiểm tĩnh".
+    assert "chỉ được kiểm tĩnh" not in limits
+    assert "DOM giả lập" in limits
+
+
+# --- analytics/DASHBOARD.md mục 11 (dwh-dashboard-ui, Requirement 18.1, 18.2) ------------------
+
+
+def test_dashboard_doc_has_ui_section_last_and_keeps_sections_1_to_10() -> None:
+    sections = _sections(_read(DASHBOARD_DOC))
+    titles = list(sections)
+    for number in range(1, 11):
+        assert sum(title.startswith(f"{number}. ") for title in titles) == 1, number
+    assert titles[-1] == "11. Giao diện và phím tắt"
+    ui = sections[titles[-1]]
+    for item in ("Đặt lại", "so với kỳ trước", "tooltip", "chế độ tối", "in"):
+        assert item in ui.lower() or item in ui, item
+    assert "Ctrl+P" in ui
+    for key in ("Home", "End", "Mũi tên"):
+        assert key in ui, key
 
 
 # --- analytics/powerbi/README.md (Requirement 14.2) --------------------------------------------

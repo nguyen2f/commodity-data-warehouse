@@ -37,12 +37,18 @@ ALLOWED_ATTRS = frozenset((
     "class", "viewBox", "role", "aria-label", "aria-selected", "aria-sort", "type",
     "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "width", "height", "points", "transform",
     "stroke-dasharray", "stroke-dashoffset", "text-anchor",
+    # dwh-dashboard-ui (PA-UI-14, design mục 5)
+    "tabindex", "aria-controls", "aria-pressed", "aria-live", "aria-hidden", "aria-labelledby", "id", "rx",
+    "preserveAspectRatio",
 ))
 
 CORE_FUNCTIONS = (
     "keyToDate", "dateToKey", "resolveRange", "inRange", "overview", "dailySeries", "groupSlices",
     "memberRows", "top10", "scatter", "ohlcRows", "sortRows", "round6", "fmtNumber", "csvNumber",
     "toCsv", "matchesSearch", "compareUtf16",
+    # dwh-dashboard-ui: Display_Function (Req 16.1)
+    "prevRange", "pctChange", "fmtPercent", "niceTicks", "tickIndices", "closeSeries", "ohlcDirection",
+    "shares",
 )
 
 _SET_ATTR = re.compile(r"\.setAttribute\s*\(\s*([^,)]*)")
