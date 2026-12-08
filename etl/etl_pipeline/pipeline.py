@@ -28,8 +28,8 @@
    đổi (Req 14.3, 14.5, 15.3).
    dwh-etl-update-capture: Change_Watermark mới (``etl.etl_change_watermark``) được ghi trong cùng
    transaction đó, sau watermark chính; backfill không ghi bảng watermark nào. Ở chế độ watermark,
-   Lookback_Bound tính một lần mỗi Job_Run từ ``deps.clock()`` và ``lookback_days`` (mặc định 7);
-   bảng có Watermark và Capture_Policy bật được đọc bằng ``CAPTURE``.
+   Lookback_Bound tính một lần mỗi Job_Run từ ``deps.clock()`` và ``lookback_days`` (mặc định:
+   ``lookback_days`` của Active_Environment trong Environment_Map_File, dwh-env-config Req 8.1); bảng có Watermark và Capture_Policy bật được đọc bằng ``CAPTURE``.
 8. ``finally``: đóng phiên CCP_DB và kết nối DWH_Target (Req 15.5). Embedded_PG bền **không** bị
    dừng: server sống qua nhiều lệnh CLI và chỉ dừng bằng ``dwh-stop`` (D2).
 
@@ -77,7 +77,9 @@ from .capture import (
 from .config_etl import (
     DWH_VARS,
     DwhConfigError,
+    EnvLookbackError,
     dwh_mask_values,
+    env_lookback_days,
     is_unset,
     read_dwh_config,
 )
@@ -117,6 +119,7 @@ from .paths import (
     REPO_ROOT,
     RUN_LOG_PATH,
 )
+from .paths import environment as _environment
 from .transform.lookup import DimIndex, normalize_natural_key
 from .transform.rows import (
     LOOKUP,
@@ -277,9 +280,11 @@ class Deps:
     git_runner: Any = None
     before_commit: Callable[[str, Any], None] | None = None
     reused: Any = None
-    # dwh-etl-update-capture: Lookback_Window (ngày) của lệnh run; ``run_pipeline(lookback_days=...)``
-    # ghi đè khi khác None. Kiểm bằng ``capture.validate_lookback_days`` trước khi mở kết nối.
-    lookback_days: int = DEFAULT_LOOKBACK_DAYS
+    # dwh-etl-update-capture + dwh-env-config: Lookback_Window (ngày) của lệnh run. Thứ tự ưu tiên:
+    # ``run_pipeline(lookback_days=N)`` (cờ ``--lookback-days``) > ``Deps.lookback_days`` (khác None)
+    # > ``lookback_days`` của Active_Environment trong Environment_Map_File (Req 8.1, 8.2). Kiểm bằng
+    # ``capture.validate_lookback_days`` trước khi mở kết nối.
+    lookback_days: int | None = None
 
     def modules(self) -> Any:
         """``ReusedModules`` (Phase 1/Phase 2), nạp lười một lần."""
@@ -832,6 +837,43 @@ def _close_quietly(obj: Any) -> None:
         obj.close()
 
 
+def map_lookback_days(repo_root: Path) -> int:
+    """``lookback_days`` của Active_Environment từ Environment_Map_File của ``repo_root`` (Req 8.1).
+
+    Đọc qua Env_Resolver (``read_head`` → ``load_map`` → ``resolve_env``); không đọc Env_Secret_File.
+    Lỗi (HEAD, map, nhánh không khớp, giá trị ngoài 0..90) → ``PipelineInputError`` chỉ mang mã
+    ``ENV_*`` hoặc tên môi trường.
+    """
+    repo = Path(repo_root)
+    try:
+        head = _environment.read_head(repo)
+        if head.error is not None:
+            raise _environment.EnvError(head.error, "path=.git/HEAD")
+        env_map = _environment.load_map(repo)
+        env = _environment.resolve_env(head.branch or "", env_map)
+        return env_lookback_days(env_map.lookback_days, env)
+    except _environment.EnvError as exc:
+        raise PipelineInputError(f"không lấy được lookback_days từ Environment_Map_File ({exc.code})") from None
+    except EnvLookbackError as exc:
+        raise PipelineInputError(str(exc)) from None
+
+
+def _effective_lookback_days(deps: Deps, explicit: int | None, mode: str) -> int:
+    """Lookback_Window của Job_Run: ``explicit`` > ``deps.lookback_days`` > Environment_Map_File.
+
+    Backfill không dùng Lookback_Window (Req 6.6) nên không đọc map; trả giá trị mặc định cũ.
+    """
+    chosen = explicit if explicit is not None else deps.lookback_days
+    if chosen is None:
+        if mode == MODE_BACKFILL:
+            return DEFAULT_LOOKBACK_DAYS
+        return map_lookback_days(deps.repo_root)
+    try:
+        return validate_lookback_days(chosen)
+    except ValueError as exc:
+        raise PipelineInputError(str(exc)) from None
+
+
 def run_pipeline(
     start_date: date | str | None = None,
     end_date: date | str | None = None,
@@ -847,8 +889,9 @@ def run_pipeline(
     watermark đã lưu khi lọc; watermark vẫn chỉ tiến.
 
     ``lookback_days`` (dwh-etl-update-capture): Lookback_Window N ngày (0..90) của chế độ ``CAPTURE``;
-    ``None`` → ``deps.lookback_days`` (mặc định 7). Giá trị sai → ``FAILED`` loại ``INPUT`` trước khi
-    mở kết nối nào (Req 3.2).
+    ``None`` → ``deps.lookback_days``; cả hai ``None`` → ``lookback_days`` của Active_Environment trong
+    Environment_Map_File (dwh-env-config, Req 8.1). Giá trị sai hoặc không lấy được từ map → ``FAILED``
+    loại ``INPUT`` trước khi mở kết nối nào (Req 3.2). Backfill không dùng Lookback_Window.
     """
     return run_pipeline_detailed(
         start_date, end_date, deps, full_reload=full_reload, lookback_days=lookback_days
@@ -873,10 +916,7 @@ def run_pipeline_detailed(
 
     # --- 1–3: đầu vào (chưa mở kết nối nào)
     try:
-        try:
-            days = validate_lookback_days(deps.lookback_days if lookback_days is None else lookback_days)
-        except ValueError as exc:
-            raise PipelineInputError(str(exc)) from None
+        days = _effective_lookback_days(deps, lookback_days, mode)
         date_range = _validate_range(start_date, end_date)
         if date_range is not None and full_reload:
             raise PipelineInputError("full_reload không dùng chung với backfill")

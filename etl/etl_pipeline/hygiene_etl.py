@@ -55,13 +55,14 @@ from .config_etl import is_unset, normalize_host
 from .paths import (
     CHECKPOINT_P3_PATH,
     ENV_PATH,
+    ENV_RESOLUTION,
     ETL_DIR,
-    ETL_LOCAL_DIR,
     EXTRACT_PLAN_PATH,
     PERSISTENT_DWH_DIR,
     REPO_ROOT,
     SNAPSHOT_PATH,
     SQL_DIR,
+    environment,
 )
 
 __all__ = [
@@ -101,16 +102,31 @@ def _rel(path: Path) -> str:
 
 
 _ETL_PREFIX = _rel(ETL_DIR) + "/"
-_ETL_LOCAL_PREFIX = _rel(ETL_LOCAL_DIR) + "/"
 _SQL_RELDIR = _rel(SQL_DIR)
+
+# Env_Local_Root của cả ba môi trường (dev, stg, uat), không phụ thuộc Current_Branch (dwh-env-config
+# Req 11.2, D-EC-7).
+_ACTIVE_ROOTS = ENV_RESOLUTION.roots
+_ENV_ROOTS = tuple(environment.roots_for(e, REPO_ROOT) for e in environment.VALID_ENVS)
+_ETL_LOCAL_PREFIXES = tuple(_rel(r.etl_local) + "/" for r in _ENV_ROOTS)
+
+
+def _in_env(roots: Any, root_name: str, path: Path) -> str:
+    """``path`` (trong Env_Local_Root ``root_name`` của Active_Environment) đặt lại vào ``roots``."""
+    return _rel(getattr(roots, root_name) / path.relative_to(getattr(_ACTIVE_ROOTS, root_name)))
+
 
 PHASE3_ROOT_FILES: frozenset[str] = frozenset({"README.md", ".env.example", ".gitignore"})
 
-# H4: Local_Only_Artifact bắt buộc bị ignore (Req 18.4). Đường dẫn chưa tồn tại vẫn kiểm được.
-REQUIRED_IGNORED: tuple[str, ...] = (
-    _rel(EXTRACT_PLAN_PATH),
-    _rel(CHECKPOINT_P3_PATH),
-    _rel(PERSISTENT_DWH_DIR),
+# H4: Local_Only_Artifact bắt buộc bị ignore (Req 18.4), lặp cho cả ba môi trường theo thứ tự dev,
+# stg, uat. Đường dẫn chưa tồn tại vẫn kiểm được.
+_REQUIRED_LOCAL: tuple[tuple[str, Path], ...] = (
+    ("etl_local", EXTRACT_PLAN_PATH),
+    ("etl_local", CHECKPOINT_P3_PATH),
+    ("warehouse_local", PERSISTENT_DWH_DIR),
+)
+REQUIRED_IGNORED: tuple[str, ...] = tuple(
+    _in_env(roots, name, path) for roots in _ENV_ROOTS for name, path in _REQUIRED_LOCAL
 )
 
 CHECK_IDS: tuple[str, ...] = (
@@ -144,11 +160,11 @@ def _norm(relpath: str) -> str:
 
 
 def is_phase3_committable(relpath: str) -> bool:
-    """``etl/**`` trừ ``etl/local/**``, hoặc một trong ``PHASE3_ROOT_FILES``."""
+    """``etl/**`` trừ ``etl/local[.<env>]/**``, hoặc một trong ``PHASE3_ROOT_FILES``."""
     p = _norm(relpath)
     if p in PHASE3_ROOT_FILES:
         return True
-    return p.startswith(_ETL_PREFIX) and not p.startswith(_ETL_LOCAL_PREFIX)
+    return p.startswith(_ETL_PREFIX) and not p.startswith(_ETL_LOCAL_PREFIXES)
 
 
 def is_etl_sql_file(relpath: str) -> bool:
@@ -159,11 +175,13 @@ def is_etl_sql_file(relpath: str) -> bool:
 
 
 def is_local_only_path(relpath: str, phase2_is_local_only: Callable[[str], bool]) -> bool:
-    """Quy tắc Local_Only_Artifact của Phase 2 cộng mọi file dưới ``etl/local/``."""
+    """Quy tắc Local_Only_Artifact của Phase 2 cộng mọi file dưới ``etl/local[.<env>]/``."""
     p = _norm(relpath)
     if phase2_is_local_only(p):
         return True
-    return p.startswith(_ETL_LOCAL_PREFIX) and len(p) > len(_ETL_LOCAL_PREFIX) and not p.endswith("/")
+    if p.endswith("/"):
+        return False
+    return any(p.startswith(prefix) and len(p) > len(prefix) for prefix in _ETL_LOCAL_PREFIXES)
 
 
 # ---------------------------------------------------------------------------

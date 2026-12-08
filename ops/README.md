@@ -29,8 +29,9 @@ Tương tự, `etl_pipeline <lệnh>` chạy trong thư mục `etl` và `dwh_ana
 
 Ranh giới an toàn của Ops_Tool:
 
-- CCP_DB chỉ được đọc trên DEV, qua lớp read-only của Phase 1 (`sql_guard`, phiên
-  `transaction_read_only = on`). Ops_Tool không ghi vào CCP_DB và không kết nối STG/UAT/PROD.
+- CCP_DB chỉ được đọc qua lớp read-only của Phase 1 (`sql_guard`, phiên
+  `transaction_read_only = on`). Ops_Tool không ghi vào CCP_DB và không kết nối PROD. CCP_DB của STG/UAT
+  chỉ được đọc khi đang checkout nhánh `stg`/`uat` với Env_Secret_File của nó (mục 13).
 - Dữ liệu DWH chỉ đổi qua `etl_pipeline run` (Phase 3) và `dwh_analytics run` (Phase 4). Các lệnh
   riêng của Phase 5 chỉ đọc DWH.
 - Ops_Tool không đăng ký Task Scheduler, không chạy lệnh git ghi và không in giá trị nào của `.env`.
@@ -233,7 +234,9 @@ thư mục `ops/local/runs/` khi cần.
 2. Xem lệnh đăng ký: chạy `register_task.ps1` không tham số. Script chỉ in lệnh `Register-ScheduledTask`.
 3. Đăng ký: chạy `register_task.ps1 -Register` dưới tài khoản Windows của Data_Engineer.
 
-Scheduler_Definition chạy `dwh_ops run --job daily_chain` hằng ngày theo giờ đã chọn, dưới người dùng
+Tên tác vụ là `DWH Daily Chain <Env_Label>` và file nằm trong `ops/local[.<tên>]/scheduler/` của môi
+trường hiện tại (mục 13). Scheduler_Definition chạy `dwh_ops run --job daily_chain --expect-env <môi
+trường>` hằng ngày theo giờ đã chọn, dưới người dùng
 đang đăng nhập (`InteractiveToken`), quyền thấp nhất (`LeastPrivilege`), bỏ lần chạy mới khi lần trước
 chưa xong (`IgnoreNew`), giới hạn 8 giờ, không lưu mật khẩu. Hai file chứa đường dẫn tuyệt đối của máy
 nên chỉ lưu cục bộ. Sinh lại file sau khi đổi vị trí Git_Repo hoặc `uv`.
@@ -342,3 +345,149 @@ Tra mã thoát cuối của bước trong Ops_Report, rồi đọc Step_Log củ
 | — | `SKIPPED` | bước trong chuỗi | Bước phụ thuộc không `SUCCEEDED` | Xử lý bước phụ thuộc trước |
 
 Mã thoát không có trong bảng được ánh xạ thành `FAILED`.
+
+## 13. Môi trường theo nhánh
+
+Mỗi nhánh git của Git_Repo ứng với đúng một môi trường: `dev`, `stg` hoặc `uat`. Mã được phát triển trên
+`feature/*` (hoặc `dev`), merge vào `dev`, rồi merge `dev` vào `stg` hay `uat`. Checkout nhánh nào thì mọi
+CLI Phase 1–5 chạy với môi trường của nhánh đó. Tool không tạo, checkout, merge hay push nhánh nào;
+Data_Engineer tự làm các việc này. Môi trường `prod` không được hỗ trợ.
+
+### Environment_Map_File (`config/environments.json`)
+
+File committable, nội dung giống nhau trên mọi nhánh nên merge không bao giờ conflict. File gồm
+ánh xạ nhánh → môi trường và `lookback_days` của từng môi trường (mặc định của `etl_pipeline run` khi
+không truyền `--lookback-days`, cho phép 0..90, hiện là 7 cho cả ba). File không chứa Secret, host hay
+cổng; sửa file trên `dev` rồi merge như mã.
+
+| Nhánh | Môi trường | Env_Label |
+|---|---|---|
+| `dev` | `dev` | `DEV` |
+| `feature/*` (mọi nhánh bắt đầu bằng `feature/`) | `dev` | `DEV` |
+| `stg` | `stg` | `STG` |
+| `uat` | `uat` | `UAT` |
+| nhánh khác (ví dụ `main`) | từ chối `ENV_BRANCH_UNMAPPED` | — |
+
+- Tên nhánh khớp chính xác thắng mục tiền tố `<tiền tố>/*`; giữa các tiền tố, tiền tố dài nhất thắng.
+  Mục tiền tố chỉ được ánh xạ tới `dev`, nên không nhánh lạ nào thành STG/UAT.
+- Nhánh hiện tại được đọc trực tiếp từ file `.git/HEAD`, không gọi tiến trình git. HEAD tách rời
+  (detached) bị từ chối `ENV_BRANCH_DETACHED`; `.git` không phải thư mục (worktree, submodule) bị từ chối
+  `ENV_GIT_LAYOUT_UNSUPPORTED`.
+- File có môi trường `prod` bị từ chối `ENV_PROD_UNSUPPORTED`.
+
+### Env_Secret_File theo môi trường
+
+| Môi trường | Env_Secret_File | `ENV_LABEL` trong file |
+|---|---|---|
+| `dev` | `.env.dev`; không có thì dùng `.env` | để trống hoặc `DEV` |
+| `stg` | `.env.stg` (bắt buộc, không bao giờ dùng `.env`) | bắt buộc `STG` |
+| `uat` | `.env.uat` (bắt buộc, không bao giờ dùng `.env`) | bắt buộc `UAT` |
+
+- Các file nằm ở gốc Git_Repo, bị mẫu `.env.*` của `.gitignore` bỏ qua và không bao giờ được commit.
+  Tool chỉ đọc giá trị vào bộ nhớ; không tạo, đổi tên hay ghi file này và không in giá trị nào.
+- Thiếu `.env.stg`/`.env.uat` → `ENV_SECRET_FILE_MISSING`. `ENV_LABEL` sai hoặc thiếu (với `stg`/`uat`)
+  → `ENV_LABEL_MISMATCH` (so không phân biệt hoa thường).
+- Với `stg`/`uat`, bộ `CCP_DB_HOST`, `CCP_DB_PORT`, `CCP_DB_NAME` phải khác bộ tương ứng của Env_Secret_File
+  DEV; trùng cả ba → `ENV_SOURCE_SAME_AS_DEV`. Kiểm tra này bắt lỗi sao chép file DEV mà quên sửa.
+- Mọi kiểm tra trên chạy trước khi mở kết nối database và chỉ báo tên biến và mã lỗi.
+- Đổi tên `.env` thành `.env.dev` là tùy chọn.
+
+### Env_Local_Root theo môi trường
+
+DEV giữ nguyên bố cục cũ (Legacy_Layout), không di chuyển dữ liệu. `stg`/`uat` dùng thư mục anh em có hậu
+tố `.<tên>`, không lồng trong thư mục DEV:
+
+| Thư mục | `dev` | `stg` | `uat` |
+|---|---|---|---|
+| Discovery output | `discovery/output/` | `discovery/output.stg/` | `discovery/output.uat/` |
+| Warehouse (gồm `dwh_pg/`, `pg/`, `source_mapping.json`) | `warehouse/local/` | `warehouse/local.stg/` | `warehouse/local.uat/` |
+| ETL | `etl/local/` | `etl/local.stg/` | `etl/local.uat/` |
+| Analytics (gồm dashboard) | `analytics/local/` | `analytics/local.stg/` | `analytics/local.uat/` |
+| Ops (gồm Run_History, Run_Lock, scheduler) | `ops/local/` | `ops/local.stg/` | `ops/local.uat/` |
+| Tài liệu cục bộ | `docs/` | `docs.stg/` | `docs.uat/` |
+
+Mọi đường dẫn `ops/local/...` ở các mục trên là của DEV; với `stg`/`uat` đọc là `ops/local.stg/...`,
+`ops/local.uat/...`, tương tự cho các thư mục khác. Mọi thư mục này là Local_Only_Artifact, bị
+`.gitignore` bỏ qua. Committable_File (Migration_Set, Schema_Manifest, View_Manifest, Job_Definition,
+Health_Thresholds, Recon_Manifest) dùng chung cho mọi môi trường.
+
+### Env_Marker (`.dwh_env.json`) và Env_Guard
+
+Mỗi thư mục cục bộ mà tool ghi (trừ `docs/` của DEV vì có file được track) và data dir Persistent_DWH
+có file `.dwh_env.json` ghi tên môi trường sở hữu. File được ghi một lần khi tool ghi lần đầu vào thư
+mục rỗng; thư mục Legacy_Layout của DEV chưa có marker thì được nhận nuôi (ghi marker `dev`).
+
+Mọi lệnh của Phase 1–5 chạy Env_Guard trước khi đọc đầu vào, mở kết nối hay ghi file. Đạt thì dòng đầu
+output là `ENVIRONMENT <Env_Label> (branch <nhánh>)`. Từ chối thì tool in một dòng
+`ENV_REFUSED <mã> <giải thích>`, thoát mã 3 và không tạo, ghi hay xóa file nào, không khởi chạy hay
+dừng Persistent_DWH.
+
+| Mã | Nguyên nhân | Xử lý |
+|---|---|---|
+| `ENV_MAP_MISSING`, `ENV_MAP_INVALID` | Thiếu hoặc sai `config/environments.json` | Khôi phục file từ nhánh `dev` |
+| `ENV_PROD_UNSUPPORTED` | Map có môi trường `prod` | Bỏ `prod` khỏi map |
+| `ENV_NAME_INVALID` | Tên môi trường ngoài `dev`, `stg`, `uat` | Sửa map |
+| `ENV_GIT_LAYOUT_UNSUPPORTED` | `.git` không phải thư mục | Dùng một clone thường |
+| `ENV_BRANCH_DETACHED`, `ENV_HEAD_INVALID` | HEAD tách rời hoặc không đọc được | Checkout một nhánh |
+| `ENV_BRANCH_UNMAPPED` | Nhánh không khớp mục nào (ví dụ `main`) | Checkout `dev`, `feature/*`, `stg` hoặc `uat` |
+| `ENV_EXPECTED_MISMATCH` | `DWH_ENV_EXPECTED` hoặc `--expect-env` khác môi trường của nhánh | Checkout đúng nhánh hoặc dùng đúng tác vụ lịch |
+| `ENV_SECRET_FILE_MISSING` | Thiếu `.env.stg`/`.env.uat` | Tạo file (mục "Chạy lần đầu cho một môi trường") |
+| `ENV_FILE_OVERRIDE_MISMATCH` | `dwh_discovery --env` trỏ tới file khác Env_Secret_File | Bỏ `--env` hoặc trỏ đúng file |
+| `ENV_LABEL_MISMATCH` | `ENV_LABEL` thiếu hoặc khác Env_Label | Sửa `ENV_LABEL` trong Env_Secret_File |
+| `ENV_SOURCE_SAME_AS_DEV` | CCP_DB của `stg`/`uat` trùng DEV | Sửa `CCP_DB_*` trong Env_Secret_File |
+| `ENV_MARKER_MISSING` | Thư mục `stg`/`uat` không rỗng nhưng thiếu marker | Kiểm thư mục có bị sao chép không; không tự tạo marker |
+| `ENV_MARKER_MISMATCH` | Marker thuộc môi trường khác | Checkout đúng nhánh; không sao chép thư mục giữa môi trường |
+| `ENV_MARKER_INVALID` | Marker hỏng, quá 4096 byte hoặc không phải file | Xem file `.dwh_env.json` của thư mục được nêu |
+
+### Kiểm tra môi trường: `dwh_ops env`
+
+`dwh_ops env` chỉ đọc: in môi trường, Env_Label, nhánh, tên Env_Secret_File (chỉ tên file), mỗi thư mục
+cục bộ (đường dẫn tương đối) và trạng thái Env_Marker của nó. Lệnh không ghi file, không kết nối
+database. Chạy lệnh này sau mỗi lần checkout, trước khi chạy chuỗi.
+
+### Chạy chuỗi gắn với một môi trường
+
+- `dwh_ops run --job daily_chain --expect-env stg` chỉ chạy khi nhánh hiện tại là môi trường `stg`;
+  khác thì thoát mã 3 trước khi chạy bước nào. Bỏ `--expect-env` thì chuỗi chạy với môi trường của nhánh.
+- `dwh_ops run` đặt `DWH_ENV_EXPECTED=<môi trường>` cho mọi tiến trình bước. Nếu nhánh bị checkout sang
+  môi trường khác giữa chừng chuỗi, các bước sau bị từ chối `ENV_EXPECTED_MISMATCH`.
+- `dwh_ops scheduler` sinh tác vụ tên `DWH Daily Chain <Env_Label>` (ví dụ `DWH Daily Chain STG`), lệnh
+  chạy có `--expect-env <môi trường>`, file ghi vào `ops/local[.<tên>]/scheduler/`. Tool không đăng ký
+  tác vụ; đăng ký theo mục 9. Tác vụ của môi trường khác nhánh hiện tại sẽ bị từ chối khi tới giờ.
+- Dashboard_HTML và Dashboard_Mockup có nhãn môi trường (Env_Badge) trong header; Checkpoint_Report,
+  Ops_Report có dòng `Môi trường: <Env_Label>`.
+- `promotion-check` có kiểm tra `PC_ENVIRONMENT`: đạt khi Env_Guard đạt và Env_Marker của `ops/local`,
+  `warehouse/local` và `warehouse/local/dwh_pg` (theo môi trường) bằng môi trường của nhánh;
+  Promotion_Check_File có khóa `environment`.
+
+### Đổi nhánh trong một working copy
+
+Một working copy chỉ chạy một môi trường tại một thời điểm. Trình tự đổi môi trường:
+
+1. Đợi chuỗi đang chạy xong (không có Run_Lock của tiến trình còn sống).
+2. Trong thư mục `etl`: `etl_pipeline dwh-stop` để dừng Persistent_DWH của môi trường hiện tại.
+3. Checkout nhánh đích (`git checkout stg`, do Data_Engineer làm).
+4. Trong thư mục `ops`: `dwh_ops env`, xác nhận môi trường, Env_Secret_File và trạng thái marker.
+5. Chạy chuỗi: `dwh_ops run --job daily_chain --expect-env <môi trường>`.
+
+Chạy song song hai môi trường cần hai clone riêng, mỗi clone checkout một nhánh.
+
+### Chạy lần đầu cho một môi trường (`stg` hoặc `uat`)
+
+STG/UAT chỉ được truy vấn sau khi checkout nhánh tương ứng và có Env_Secret_File của nó. Agent hỗ trợ
+phát triển không kết nối STG/UAT; lần chạy đầu do Data_Engineer thực hiện.
+
+1. Trên `dev`, bảo đảm mã đã sẵn sàng; merge `dev` vào `stg` (hoặc `uat`) và checkout nhánh đó.
+2. Tạo `.env.stg` (hoặc `.env.uat`) ở gốc Git_Repo theo `.env.example`: điền `CCP_DB_*` của môi trường
+   đó (khác DEV), `SOURCE_SCHEMA`, và `ENV_LABEL=STG` (hoặc `UAT`). Không commit file này.
+3. `dwh_ops env`: môi trường đúng, `secret_file` là `.env.stg`, các thư mục `*.stg` ở trạng thái
+   `ABSENT` hoặc `EMPTY`.
+4. Trong thư mục `discovery`: chạy Discovery_Tool read-only (bỏ `--env`, tool tự chọn Env_Secret_File).
+   Kết quả ghi vào `discovery/output.stg/` và `docs.stg/`.
+5. Điền Confirmed_Meanings_File `discovery/output.stg/confirmed_meanings.json` và Source_Mapping_File
+   `warehouse/local.stg/source_mapping.json` của môi trường đó (cùng cách đã làm cho DEV), rồi chạy lại
+   Discovery_Tool với `--docs-only` nếu cần.
+6. Trong thư mục `ops`: `dwh_ops run --job daily_chain --expect-env stg`. Lần đầu, Persistent_DWH mới được
+   tạo tại `warehouse/local.stg/dwh_pg/` (không dùng chung data dir với DEV) và ETL_Tool ghi Env_Marker
+   `stg` vào đó sau `initdb`.
+7. Đọc `ops/local.stg/ops_report.md`; khi cần lập lịch, chạy `dwh_ops scheduler` trên nhánh này.

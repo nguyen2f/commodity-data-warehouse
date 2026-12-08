@@ -47,6 +47,10 @@ GITIGNORE = "\n".join(
         "docs/*.md",
         "discovery/output/",
         "warehouse/local/",
+        # Env_Local_Root của stg/uat (dwh-env-config Req 11.1), như `.gitignore` thật.
+        "discovery/output.*/",
+        "warehouse/local.*/",
+        "/docs.*/",
         "",
     ]
 )

@@ -93,6 +93,11 @@ EXPECTED_FUNCTIONS = (
     "lint_views",
     "dwh_tables_from_manifest",
     "load_view_manifest",
+    "resolve_layout",
+    "run_guard",
+    "emit_guard",
+    "roots_for",
+    "marker_decision",
 )
 EXPECTED_CLASSES = (
     "ReadOnlySession",
@@ -268,6 +273,8 @@ def test_load_reused_imports_every_name() -> None:
     assert ns.open_target is ns.local_dwh.open_target
     assert ns.safe_message is ns.local_dwh.safe_message
     assert ns.guard_check is ns.sql_guard.check
+    assert ns.resolve_layout is ns.environment.resolve_layout
+    assert paths.environment is ns.environment
     assert sys.dont_write_bytecode is True
 
 

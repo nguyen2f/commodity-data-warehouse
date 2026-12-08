@@ -4,6 +4,12 @@ Req 1.4, 1.5, 1.8, 2.6, 3.2, 14.5, 19.2, 20.4, 21.3, 21.4, 21.8.
 
 Thứ tự xử lý (flowchart chế độ khám phá, bước P0):
 
+0. Env_Guard (dwh-env-config, Req 3.5, 7.1–7.3): ``resolve_layout`` theo ``.git/HEAD``;
+   ``--env`` khác Env_Secret_File đã chọn → ``ENV_FILE_OVERRIDE_MISMATCH``; ``run_guard`` trên
+   Discovery_Output_Root và Docs_Root của Active_Environment. Từ chối → một dòng
+   ``ENV_REFUSED <code> ...`` và exit 3 trước khi đọc ``.env``, ghi file hay kết nối CCP_DB.
+   Đạt → dòng đầu tiên ``ENVIRONMENT <Env_Label> (branch <nhánh>)``; mọi output ghi vào
+   ``discovery/output[.<env>]`` và ``docs[.<env>]``.
 1. P0 qua ``ArtifactWriter`` trên Git_Repo (thư mục cha của ``discovery/``, xác định từ vị trí
    package, không phụ thuộc thư mục hiện hành): append mẫu ``.gitignore`` còn thiếu, append biến
    mới vào ``.env.example``, append mục chạy vào ``README.md`` nếu chưa có, rồi ``ensure_dirs``.
@@ -34,7 +40,6 @@ from pathlib import Path
 from typing import Any
 
 from .artifact_writer import (
-    CONFIRMED_MEANINGS_RELPATH,
     GITIGNORE_COMMENT,
     OUTPUT_DIR,
     ArtifactWriter,
@@ -45,6 +50,16 @@ from .artifact_writer import (
 )
 from .config import AppConfig, ConfigError, load_config, schema_warning
 from .confirmed_meanings import ConfirmedMeaningsError
+from .environment import (
+    ENV_FILE_OVERRIDE_MISMATCH,
+    GUARD_EXIT_CODE,
+    LEGACY_ENV_FILE,
+    EnvResolution,
+    emit_guard,
+    refused_line,
+    resolve_layout,
+    run_guard,
+)
 from .git_guard import GitGuardViolation, GitRunner
 from .masking import MaskingFilter, mask
 from .pipeline import (
@@ -85,8 +100,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--env",
         metavar="PATH",
         default=None,
-        help="Env_File chứa CCP_DB_* và SOURCE_SCHEMA (mặc định: .env ở thư mục gốc repo; "
-        "đường dẫn tương đối tính từ thư mục hiện hành)",
+        help="Env_File chứa CCP_DB_* và SOURCE_SCHEMA (mặc định: Env_Secret_File của môi trường "
+        "theo nhánh, .env.<env> hoặc .env cho dev; nếu truyền, phải trỏ đúng file đó, ngược lại "
+        "exit 3; đường dẫn tương đối tính từ thư mục hiện hành)",
     )
     parser.add_argument(
         "--docs-only",
@@ -112,6 +128,51 @@ def build_parser() -> argparse.ArgumentParser:
 def _from_cwd(path: str) -> Path:
     p = Path(path)
     return p if p.is_absolute() else Path.cwd() / p
+
+
+def _selected_env_file(resolution: EnvResolution, repo_root: Path) -> Path:
+    """Env_Secret_File đã chọn; ``dev`` không có file nào → ``<repo>/.env`` (hành vi cũ)."""
+    return resolution.secret_file or (repo_root / LEGACY_ENV_FILE)
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        if a.exists() and b.exists():
+            return os.path.samefile(a, b)
+        return os.path.normcase(str(a.resolve(strict=False))) == os.path.normcase(
+            str(b.resolve(strict=False))
+        )
+    except OSError:
+        return False
+
+
+def _env_guard(
+    args: argparse.Namespace,
+    repo_root: Path,
+    environ: Mapping[str, str] | None,
+    out: Out,
+) -> tuple[int, EnvResolution]:
+    """Env_Guard trước mọi thao tác đọc input, kết nối hay ghi file (Req 3.5, 7.1–7.3).
+
+    Thứ tự: ``resolve_layout`` → ``--env`` phải trỏ đúng Env_Secret_File đã chọn
+    (``ENV_FILE_OVERRIDE_MISMATCH``) → ``run_guard`` trên Discovery_Output_Root và Docs_Root →
+    ``emit_guard``. Trả ``(0, resolution)`` khi đạt (dòng ``ENVIRONMENT`` đã in đầu tiên) hoặc
+    ``(GUARD_EXIT_CODE, resolution)`` khi từ chối (một dòng ``ENV_REFUSED``, không ghi file).
+    """
+    resolution = resolve_layout(repo_root, environ, use_cache=False)
+    if resolution.error is not None or resolution.environment is None:
+        return emit_guard(resolution, None, out), resolution
+    if args.env:
+        given = _from_cwd(args.env)
+        selected = _selected_env_file(resolution, repo_root)
+        if not _same_file(given, selected):
+            out(refused_line(
+                ENV_FILE_OVERRIDE_MISMATCH, f"--env={given.name} expected={selected.name}",
+            ))
+            return GUARD_EXIT_CODE, resolution
+    roots = resolution.roots
+    guard = run_guard(resolution, (roots.discovery_output, roots.docs), ())
+    return emit_guard(resolution, guard, out), resolution
 
 
 def _read_existing(target: Path) -> str:
@@ -238,16 +299,22 @@ def main(
     raw_out: Out = out or print
     repo_root = Path(root) if root is not None else default_root()
 
+    # --- Env_Guard: trước mọi đọc input, kết nối CCP_DB hay ghi file (Req 7.1–7.3).
+    guard_code, resolution = _env_guard(args, repo_root, environ, raw_out)
+    if guard_code != 0:
+        return guard_code
+    env = resolution.environment or "dev"
+
     # --- P0: trước mọi Local_Only_Artifact; chưa có Secret nên chỉ in tên file/mẫu/biến.
     try:
-        writer = ArtifactWriter(repo_root)
+        writer = ArtifactWriter(repo_root, env=env)
         gitignore_added = _prepare_repo(writer, raw_out)
     except (OSError, WriteNotAllowed, ValueError) as exc:
         raw_out(f"P0: không chuẩn bị được Git_Repo ({type(exc).__name__}); dừng, exit {EXIT_OTHER}")
         return EXIT_OTHER
 
-    # --- Cấu hình (Req 1.5: thông báo chỉ có tên biến).
-    env_path = _from_cwd(args.env) if args.env else repo_root / ".env"
+    # --- Cấu hình (Req 1.5: thông báo chỉ có tên biến; Req 3.4: chỉ Env_Secret_File đã chọn).
+    env_path = _selected_env_file(resolution, repo_root)
     try:
         cfg = load_config(env_path, os.environ if environ is None else environ)
     except ConfigError as exc:
@@ -278,8 +345,7 @@ def main(
         if args.meanings and not args.docs_only:
             log.warning("--meanings chỉ dùng với --docs-only; bỏ qua")
         meanings_path = (
-            _from_cwd(args.meanings) if args.meanings
-            else writer.root.joinpath(*CONFIRMED_MEANINGS_RELPATH.split("/"))
+            _from_cwd(args.meanings) if args.meanings else writer.confirmed_meanings_path
         )
         log.info("Bắt đầu chế độ %s; SOURCE_SCHEMA=%s",
                  "docs-only" if args.docs_only else "discover", cfg.source_schema)

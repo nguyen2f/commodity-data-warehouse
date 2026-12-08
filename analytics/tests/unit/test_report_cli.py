@@ -300,6 +300,12 @@ def test_exit_code_rejects_inconsistent_reconciliation_documents() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _dev_resolution(repo: Path) -> Any:
+    """Env_Resolution ``dev`` giả với Env_Local_Root trong ``repo`` (Env_Guard giả không ghi marker)."""
+    env = paths.environment
+    return env.EnvResolution("dev", "dev", "DEV", None, None, env.roots_for("dev", repo))
+
+
 class Harness:
     """``Deps`` giả ghi vào ``tmp_path``; ghi lại thứ tự gọi các hàm bước."""
 
@@ -435,6 +441,8 @@ class Harness:
             write_dashboard=self.write_dashboard,
             open_file=self.open_file,
             now=lambda: FIXED_NOW,
+            env_resolution=_dev_resolution(self.tmp),
+            env_guard=lambda _res, _write, _read: paths.environment.GuardResult(refused=False),
         )
 
     def main(self, argv: list[str], deps: Deps | None = None) -> int:
@@ -506,7 +514,8 @@ def test_run_executes_steps_in_order_and_writes_only_in_tmp(tmp_path: Path) -> N
     # Bước hygiene append; report dùng lại kết quả, không quét lại.
     assert [k["apply_append"] for k in h.hygiene_kwargs] == [True]
     assert h.hygiene_kwargs[0]["reused"] is not None and h.hygiene_kwargs[0]["environ"] == {}
-    assert h.out[0].startswith("LINT PASSED")
+    assert h.out[0] == "ENVIRONMENT DEV (branch dev)"
+    assert h.out[1].startswith("LINT PASSED")
     for key in ("kpi", "recon", "checkpoint", "log", "guide"):
         assert h.paths[key].is_file(), key
     assert (h.paths["mockup"] / mockup.MOCKUP_FILE_NAME).is_file()

@@ -18,6 +18,11 @@ Lệnh:
 - ``run``: lint → mart-apply → reconcile → mockup → dashboard → guide → hygiene → report. Dừng ở bước lỗi, trừ
   đối soát ``MISMATCHED`` và hygiene có finding: các bước sau vẫn chạy để có báo cáo.
 
+Env_Guard (dwh-env-config Req 7.1–7.3) chạy trước mọi lệnh, trước khi đọc đầu vào, kết nối hay ghi
+file: từ chối → một dòng ``ENV_REFUSED <mã> ...`` và mã thoát 3, không ghi file nào (kể cả ``run.log``);
+đạt → dòng đầu tiên là ``ENVIRONMENT <Env_Label> (branch <Current_Branch>)``. Env_Label được đưa vào
+Dashboard_Data (khóa ``environment``), Dashboard_Mockup và Checkpoint_Report_P4.
+
 ``refuse_external`` chạy trước mọi lệnh kết nối (Req 1.3). Persistent_DWH không bị dừng sau lệnh
 (cùng quy ước Phase 3; chỉ ``dwh-stop`` của Phase 3 dừng server).
 
@@ -57,6 +62,7 @@ from .paths import (
     CONFIRMED_MEANINGS_PATH,
     DASHBOARD_DIR,
     ENV_PATH,
+    ENV_RESOLUTION,
     KPI_RESULTS_PATH,
     LOCAL_GUIDE_PATH,
     MANIFEST_PATH,
@@ -72,6 +78,7 @@ from .paths import (
     SOURCE_MAPPING_PATH,
     VIEW_MANIFEST_PATH,
     VIEW_MIGRATION_NAME,
+    environment,
 )
 from .report_p4 import (
     DROPPED_KPIS,
@@ -183,6 +190,9 @@ class Deps:
     write_text: Callable[[Path, str], None] = reconcile_mod.write_text_file
     now: Callable[[], datetime] = _utc_now
     committable: Sequence[str] = field(default_factory=lambda: PHASE4_COMMITTABLE)
+    # Env_Resolution và Env_Guard (dwh-env-config Req 7.1–7.3); test thay bằng bản giả.
+    env_resolution: Any = ENV_RESOLUTION
+    env_guard: Callable[[Any, Sequence[Path], Sequence[Path]], Any] = environment.run_guard
 
 
 def default_deps() -> Deps:
@@ -259,6 +269,17 @@ class _Session:
             log=lambda msg: self.log(msg),
             now=d.now,
         )
+
+    @property
+    def env_name(self) -> str | None:
+        """Active_Environment (``dev``/``stg``/``uat``); ``None`` khi Env_Resolution lỗi."""
+        res = self.deps.env_resolution
+        return getattr(res, "environment", None) if getattr(res, "error", None) is None else None
+
+    @property
+    def env_label(self) -> str | None:
+        """Env_Label (``DEV``/``STG``/``UAT``); ``None`` khi Env_Resolution lỗi."""
+        return getattr(self.deps.env_resolution, "label", None) if self.env_name else None
 
     def rel(self, path: Path) -> str:
         p = Path(path)
@@ -435,7 +456,7 @@ def _step_mockup(s: _Session) -> int:
     )
     if tuple(labels) == mockup.COLUMN_SIDE_LABELS:
         s.log("mockup: không xác định được mã Mua/Bán; nhãn dùng tên cột")
-    path = d.write_mockup(mockup.build_pages(kpi, tuple(labels)), d.mockup_dir)
+    path = d.write_mockup(mockup.build_pages(kpi, tuple(labels), env_label=s.env_label), d.mockup_dir)
     s.say(f"Đã ghi Dashboard_Mockup: {s.rel(Path(path))}")
     return EXIT_OK
 
@@ -470,6 +491,7 @@ def _step_dashboard(s: _Session, open_after: bool = False) -> int:
         recon if isinstance(recon, Mapping) else None,
         _read_source_recon(s),
         generated_at=d.now().astimezone(),
+        environment=s.env_name,
     )
     html = render_dashboard(data, load_assets(d.assets_dir))
     path = Path(d.write_dashboard(html, d.dashboard_dir))
@@ -569,6 +591,7 @@ def _step_report(s: _Session) -> int:
         tuple(d.committable),
         DROPPED_KPIS,
         generated_at=d.now().isoformat(timespec="seconds"),
+        env_label=s.env_label,
     )
     d.write_text(Path(d.checkpoint_path), text)
     s.say(f"Đã ghi Checkpoint_Report_P4: {s.rel(d.checkpoint_path)}")
@@ -679,6 +702,38 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def env_guard_roots(resolution: Any, command: str) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
+    """(root cần ghi, root chỉ đọc) của Analytics_Tool cho Env_Guard (dwh-env-config design mục 3).
+
+    Ghi: Analytics_Local_Root và Docs_Root (Local_Power_BI_Guide); ``lint`` không ghi file nên không
+    có root cần ghi. Chỉ đọc (của phase khác): Discovery_Output, Warehouse_Local, Persistent_DWH_Dir
+    (Env_Marker do ETL_Tool ghi) và Ops_Local (Source_Reconciliation_File).
+    """
+    roots = resolution.roots
+    write: tuple[Path, ...] = () if command == "lint" else (Path(roots.analytics_local), Path(roots.docs))
+    read = (
+        Path(roots.discovery_output),
+        Path(roots.warehouse_local),
+        Path(roots.persistent_dwh),
+        Path(roots.ops_local),
+    )
+    return write, read
+
+
+def _run_env_guard(d: Deps, command: str, printer: Out) -> int:
+    """Env_Guard trước mọi đọc/kết nối/ghi (Req 7.1–7.3). 0 khi đạt (đã in dòng ``ENVIRONMENT``)."""
+    res = d.env_resolution
+    guard = None
+    if getattr(res, "error", None) is None and getattr(res, "environment", None) is not None:
+        write, read = env_guard_roots(res, command)
+        try:
+            guard = d.env_guard(res, write, read)
+        except Exception as exc:  # noqa: BLE001 - Env_Guard không được để lộ chi tiết
+            printer(safe_message(f"ENV_REFUSED {environment.ENV_MARKER_INVALID} Env_Guard lỗi ({type(exc).__name__})"))
+            return environment.GUARD_EXIT_CODE
+    return environment.emit_guard(res, guard, out=lambda line: printer(safe_message(line)))
+
+
 def _console(text: str) -> None:
     try:
         print(text)
@@ -698,11 +753,16 @@ def main(argv: Sequence[str] | None = None, *, deps: Deps | None = None, out: Ou
     printer: Out = out or _console
     d = deps if deps is not None else default_deps()
     command = args.command
+    # Env_Guard chạy trước mọi lệnh; từ chối → một dòng ENV_REFUSED, mã 3, không ghi file (kể cả run.log).
+    guard_code = _run_env_guard(d, command, printer)
+    if guard_code != 0:
+        return guard_code
     try:
         s = _Session(d, printer)
     except Exception as exc:  # noqa: BLE001
         printer(f"Lỗi không mong đợi ({type(exc).__name__})")
         return EXIT_OTHER
+    s.log(environment.environment_line(d.env_resolution))
 
     if command == "lint":  # chỉ in console, không ghi run.log
         return _guard(s, "lint", _step_lint)

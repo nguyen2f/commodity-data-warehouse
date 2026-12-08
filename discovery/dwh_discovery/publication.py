@@ -9,7 +9,8 @@ Chạy sau mỗi lần sinh hoặc sinh lại Discovery_Docs, theo 8 bước:
    PASSWORD_ASSIGNMENT``.
 3. Liệt kê Local_Only_Artifact hiện có trên filesystem: ``.env`` (và ``.env.*`` ở gốc, trừ
    ``.env.example``), ``docs/*.md``, mọi file dưới ``discovery/output/`` (gồm
-   Confirmed_Meanings_File).
+   Confirmed_Meanings_File) và mọi file dưới ``docs.<env>/``, ``discovery/output.<env>/`` của
+   stg/uat (dwh-env-config Req 11.2, không phụ thuộc nhánh).
 4. ``git check-ignore -z --stdin`` (Req 21.6): Local_Only_Artifact không bị ignore →
    ``NOT_IGNORED``.
 5. ``git ls-files -z`` (Req 21.7): đường dẫn tracked thỏa ``is_local_only_path`` → ``TRACKED``.
@@ -29,6 +30,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from pathlib import Path
 
+from dwh_discovery.environment import VALID_ENVS, roots_for
 from dwh_discovery.git_guard import CHECK_IGNORE, GitRunner
 from dwh_discovery.models import (
     PublicationFinding,
@@ -64,6 +66,16 @@ ENV_EXAMPLE = ".env.example"
 DOCS_DIR = "docs"
 OUTPUT_PREFIX = "discovery/output/"
 
+# Thư mục anh em của stg/uat (dwh-env-config PA-EC-06, Req 11.2), không phụ thuộc nhánh hiện tại:
+# mọi file dưới ``docs.<env>/`` (mẫu ``/docs.*/``) và ``discovery/output.<env>/`` (mẫu
+# ``discovery/output.*/``). ``dev`` giữ Legacy_Layout ``docs/*.md`` và ``discovery/output/``.
+_NAMESPACED_ROOTS = tuple(roots_for(e, Path()) for e in VALID_ENVS if e != "dev")
+NAMESPACED_PREFIXES: tuple[str, ...] = tuple(
+    prefix
+    for r in _NAMESPACED_ROOTS
+    for prefix in (r.docs.as_posix() + "/", r.discovery_output.as_posix() + "/")
+)
+
 # ``file`` của finding GIT_UNAVAILABLE (không gắn với file cụ thể; "." là gốc Git_Repo).
 GIT_UNAVAILABLE_FILE = "."
 
@@ -90,7 +102,8 @@ def is_local_only_path(relpath: str) -> bool:
     - ``.env`` hoặc ``.env.*`` (trừ ``.env.example``) ở bất kỳ cấp nào, khớp ngữ nghĩa mẫu
       ``.env`` / ``.env.*`` không có ``/`` trong ``.gitignore``;
     - ``docs/<tên>.md`` ngay dưới ``docs/`` (mẫu ``docs/*.md`` không khớp thư mục con);
-    - mọi file dưới ``discovery/output/``.
+    - mọi file dưới ``discovery/output/``;
+    - mọi file dưới ``docs.<env>/`` và ``discovery/output.<env>/`` của stg/uat (``NAMESPACED_PREFIXES``).
     """
     p = _norm(relpath)
     if not p or p.endswith("/"):
@@ -101,7 +114,7 @@ def is_local_only_path(relpath: str) -> bool:
     parts = p.split("/")
     if len(parts) == 2 and parts[0] == DOCS_DIR and parts[1].endswith(".md") and len(parts[1]) > 3:
         return True
-    return p.startswith(OUTPUT_PREFIX) and len(p) > len(OUTPUT_PREFIX)
+    return any(p.startswith(prefix) and len(p) > len(prefix) for prefix in (OUTPUT_PREFIX, *NAMESPACED_PREFIXES))
 
 
 def _decode_path(raw: bytes) -> str:
@@ -251,11 +264,12 @@ def collect_local_only(root: Path) -> list[str]:
             rel = f"{DOCS_DIR}/{child.name}"
             if child.is_file() and is_local_only_path(rel):
                 found.append(rel)
-    output = root / OUTPUT_PREFIX.rstrip("/")
-    if output.is_dir():
-        for child in output.rglob("*"):
-            if child.is_file():
-                found.append(child.relative_to(root).as_posix())
+    for prefix in (OUTPUT_PREFIX, *NAMESPACED_PREFIXES):
+        output = root / prefix.rstrip("/")
+        if output.is_dir():
+            for child in output.rglob("*"):
+                if child.is_file():
+                    found.append(child.relative_to(root).as_posix())
     return sorted(set(found))
 
 

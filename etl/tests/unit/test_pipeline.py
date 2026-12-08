@@ -92,6 +92,17 @@ SECRET = "".join(["sy", "n-", "s3c", "r3t", "-v4l"])
 HOST = ".".join(["dwh", "syn", "example", "test"])
 
 
+def _make_env_repo(root: Path, branch: str = "dev") -> None:
+    """Git_Repo tạm cho Env_Guard: ``.git/HEAD`` trỏ ``branch`` và bản sao Environment_Map_File."""
+    git_dir = root / ".git"
+    git_dir.mkdir(parents=True, exist_ok=True)
+    (git_dir / "HEAD").write_text(f"ref: refs/heads/{branch}\n", encoding="utf-8")
+    config_dir = root / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    real_map = Path(cli.REPO_ROOT) / "config" / "environments.json"
+    (config_dir / "environments.json").write_text(real_map.read_text(encoding="utf-8"), encoding="utf-8")
+
+
 def _source_mapping() -> dict[str, Any]:
     columns: list[dict[str, Any]] = []
     for dwh_table, (src, key_dwh) in TARGETS.items():
@@ -208,6 +219,7 @@ class Harness:
         use_real_target_factory: bool = False,
     ) -> None:
         self.local_dir = tmp_path / "local"
+        _make_env_repo(tmp_path)  # Env_Guard của CLI cần .git/HEAD và Environment_Map_File tạm
         self.reader = FakeSourceReader(
             rows_by_table if rows_by_table is not None else {TARGETS["dim_commodity"][0]: _commodity_rows()},
             errors_by_table=reader_errors,
@@ -823,9 +835,11 @@ def test_invalid_deps_lookback_days_fails_as_input(tmp_path: Path) -> None:
     assert h.factory_calls == 0 and h.reader_calls == 0
 
 
-def test_cli_run_lookback_default_is_7() -> None:
+def test_cli_run_lookback_default_from_env_map() -> None:
+    # dwh-env-config Req 8.1: thiếu cờ → None, Pipeline lấy lookback_days từ Environment_Map_File.
     args = cli.build_parser().parse_args(["run"])
-    assert args.lookback_days == DEFAULT_LOOKBACK_DAYS == 7
+    assert args.lookback_days is None
+    assert DEFAULT_LOOKBACK_DAYS == 7
     assert cli.build_parser().parse_args(["run", "--lookback-days", "0"]).lookback_days == 0
     assert cli.build_parser().parse_args(["run", "--lookback-days", "90"]).lookback_days == 90
 

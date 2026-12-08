@@ -9,6 +9,11 @@ Whitelist ghi (đường dẫn tương đối Git_Repo):
   append, không bao giờ ghi đè).
 - Tạo 2 thư mục ``discovery/sql`` và ``discovery/output``.
 
+Whitelist theo Active_Environment (dwh-env-config): ``ArtifactWriter(root, env=...)`` dùng
+``docs[.<env>]`` và ``discovery/output[.<env>]`` lấy từ ``environment.roots_for`` (``dev`` giữ
+Legacy_Layout). Đường dẫn logic ``docs/...`` và ``discovery/output/...`` (các hằng ``*_RELPATH``)
+được ánh xạ sang thư mục của Active_Environment; thư mục của môi trường khác bị từ chối.
+
 Mọi đường dẫn khác raise ``WriteNotAllowed`` trước khi chạm filesystem: ``docs/.gitkeep``,
 ``discovery/sql/*.sql``, đường dẫn có ``..``, ngoài Git_Repo, hoặc đi qua symlink/junction
 (đường dẫn sau ``resolve()`` phải trùng đường dẫn lexical bên dưới root đã resolve).
@@ -25,8 +30,10 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Iterable, Mapping
 
 from .config import OPTIONAL_VARS, PASSWORD_VARS, RESERVED_VARS, is_unset, parse_env_file
+from .environment import EnvError, label_of, roots_for
 
 __all__ = [
+    "env_dirs",
     "DOC_NAMES",
     "APPEND_ONLY",
     "DOCS_DIR",
@@ -68,12 +75,17 @@ SQL_DIR = "discovery/sql"
 OUTPUT_DIR = "discovery/output"
 CONFIRMED_MEANINGS_RELPATH = "discovery/output/confirmed_meanings.json"
 
+# Mẫu bắt buộc của cả ba môi trường, không phụ thuộc nhánh (dwh-env-config Req 11.1, 11.2): ``dev`` =
+# Legacy_Layout (``docs/*.md``, ``discovery/output/``); ``stg``/``uat`` = ``discovery/output.<env>/``,
+# ``docs.<env>/`` (mẫu ``discovery/output.*/``, ``/docs.*/``).
 REQUIRED_GITIGNORE_PATTERNS: tuple[str, ...] = (
     ".env",
     ".env.*",
     "!.env.example",
     "docs/*.md",
     "discovery/output/",
+    "discovery/output.*/",
+    "/docs.*/",
 )
 GITIGNORE_COMMENT = "# Added by dwh_discovery (Phase 1)"
 
@@ -110,6 +122,16 @@ class WriteNotAllowed(Exception):
     """Đường dẫn hoặc thao tác ghi nằm ngoài whitelist của ``ArtifactWriter``."""
 
 
+def env_dirs(env: str = "dev") -> tuple[str, str]:
+    """``(docs_dir, output_dir)`` tương đối Git_Repo (phân cách ``/``) của Active_Environment.
+
+    Lấy từ ``environment.roots_for``: ``dev`` → ``docs``, ``discovery/output``; ``stg``/``uat`` →
+    ``docs.<env>``, ``discovery/output.<env>``. Env lạ → ``EnvError``.
+    """
+    roots = roots_for(env, Path())
+    return roots.docs.as_posix(), roots.discovery_output.as_posix()
+
+
 # ---------------------------------------------------------------------------
 # Hàm thuần: kế hoạch append
 # ---------------------------------------------------------------------------
@@ -136,7 +158,7 @@ def _last_index(items: list[str], value: str) -> int:
 
 
 def plan_gitignore(existing: str) -> list[str]:
-    """Dòng cần append vào ``.gitignore`` để có đủ 5 mẫu bắt buộc (Req 21.3, 21.4).
+    """Dòng cần append vào ``.gitignore`` để có đủ mẫu bắt buộc (Req 21.3, 21.4; dwh-env-config Req 11.2).
 
     - So khớp theo dòng đã ``strip()``, bỏ dòng trống và comment.
     - Nếu phải append ``.env`` hoặc ``.env.*``, hoặc ``!.env.example`` cuối cùng đứng trước
@@ -395,7 +417,12 @@ def _detect_newline(data: bytes) -> bytes:
 class ArtifactWriter:
     """Điểm ghi file duy nhất của Discovery_Tool trong Git_Repo (D13)."""
 
-    def __init__(self, root: str | os.PathLike[str]) -> None:
+    def __init__(self, root: str | os.PathLike[str], *, env: str = "dev") -> None:
+        try:
+            label = label_of(env)
+            docs_dir, output_dir = env_dirs(env)
+        except EnvError:
+            raise WriteNotAllowed("Environment_Name không hợp lệ cho ArtifactWriter") from None
         given = Path(root).absolute()
         resolved = given.resolve(strict=True)
         if not resolved.is_dir():
@@ -403,6 +430,48 @@ class ArtifactWriter:
         self.root = resolved
         # Các dạng của root dùng khi nhận đường dẫn tuyệt đối (dạng đã resolve đứng đầu).
         self._roots: tuple[Path, ...] = (resolved, given) if given != resolved else (resolved,)
+        # Whitelist theo Active_Environment (Docs_Root và Discovery_Output_Root).
+        self.env = env
+        self.env_label = label
+        self.docs_dir = docs_dir
+        self.output_dir = output_dir
+        self.confirmed_meanings_relpath = f"{output_dir}/confirmed_meanings.json"
+        self._docs_parts: tuple[str, ...] = tuple(docs_dir.split("/"))
+        self._output_parts: tuple[str, ...] = tuple(output_dir.split("/"))
+
+    # -- thư mục của Active_Environment -----------------------------------------
+
+    @property
+    def docs_root(self) -> Path:
+        return self.root.joinpath(*self._docs_parts)
+
+    @property
+    def output_root(self) -> Path:
+        return self.root.joinpath(*self._output_parts)
+
+    @property
+    def confirmed_meanings_path(self) -> Path:
+        return self.root.joinpath(*self.confirmed_meanings_relpath.split("/"))
+
+    def _map_env(self, parts: tuple[str, ...]) -> tuple[str, ...]:
+        """Ánh xạ tiền tố logic ``docs``/``discovery/output`` sang thư mục của Active_Environment."""
+        if parts[:2] == ("discovery", "output"):
+            return self._output_parts + parts[2:]
+        if parts[:1] == (DOCS_DIR,):
+            return self._docs_parts + parts[1:]
+        return parts
+
+    def env_relpath(self, relpath: str) -> str:
+        """Đường dẫn tương đối Git_Repo (``/``) sau khi ánh xạ theo Active_Environment."""
+        return "/".join(self._map_env(normalize_relpath(relpath, self._roots)))
+
+    def read_path(self, relpath: str | os.PathLike[str]) -> Path:
+        """Đường dẫn đọc dưới Docs_Root hoặc Discovery_Output_Root của Active_Environment."""
+        parts = self._map_env(normalize_relpath(relpath, self._roots))
+        for prefix in (self._output_parts, self._docs_parts):
+            if len(parts) > len(prefix) and parts[: len(prefix)] == prefix:
+                return self.root.joinpath(*parts)
+        raise WriteNotAllowed("chỉ được đọc dưới thư mục output/docs của môi trường")
 
     # -- kiểm tra đường dẫn ---------------------------------------------------
 
@@ -422,20 +491,27 @@ class ArtifactWriter:
         """Đường dẫn của một Discovery_Doc; nhận ``<tên>`` hoặc ``docs/<tên>``."""
         parts = normalize_relpath(name, self._roots)
         if len(parts) == 1:
-            parts = (DOCS_DIR, parts[0])
-        if len(parts) != 2 or parts[0] != DOCS_DIR or parts[1] not in DOC_NAMES:
-            raise WriteNotAllowed("chỉ được ghi 4 Discovery_Docs trong docs/")
+            parts = (*self._docs_parts, parts[0])
+        parts = self._map_env(parts)
+        n = len(self._docs_parts)
+        if len(parts) != n + 1 or parts[:n] != self._docs_parts or parts[n] not in DOC_NAMES:
+            raise WriteNotAllowed(f"chỉ được ghi 4 Discovery_Docs trong {self.docs_dir}/")
         return self._safe_target(parts)
 
     def output_target(self, relpath: str | os.PathLike[str]) -> Path:
-        """Đường dẫn file dưới ``discovery/output/`` (tương đối Git_Repo), trừ Confirmed_Meanings_File."""
-        parts = normalize_relpath(relpath, self._roots)
-        if len(parts) < 3 or parts[0] != "discovery" or parts[1] != "output":
-            raise WriteNotAllowed("chỉ được ghi kết quả thô dưới discovery/output/")
-        if "/".join(parts).lower() == CONFIRMED_MEANINGS_RELPATH:
+        """Đường dẫn file dưới Discovery_Output_Root của Active_Environment, trừ Confirmed_Meanings_File.
+
+        ``relpath`` tương đối Git_Repo; tiền tố logic ``discovery/output/`` được ánh xạ sang
+        ``discovery/output[.<env>]/``.
+        """
+        parts = self._map_env(normalize_relpath(relpath, self._roots))
+        n = len(self._output_parts)
+        if len(parts) <= n or parts[:n] != self._output_parts:
+            raise WriteNotAllowed(f"chỉ được ghi kết quả thô dưới {self.output_dir}/")
+        if "/".join(parts).lower() == self.confirmed_meanings_relpath.lower():
             raise WriteNotAllowed("Confirmed_Meanings_File chỉ được đọc")
         target = self._safe_target(parts)
-        confirmed = self.root.joinpath(*CONFIRMED_MEANINGS_RELPATH.split("/"))
+        confirmed = self.confirmed_meanings_path
         if target == confirmed or (
             target.exists() and confirmed.exists() and os.path.samefile(target, confirmed)
         ):
@@ -453,8 +529,8 @@ class ArtifactWriter:
     # -- thao tác ghi -----------------------------------------------------------
 
     def ensure_dirs(self) -> None:
-        """Tạo ``discovery/sql`` và ``discovery/output`` nếu chưa có (Req 14.1)."""
-        for rel in (SQL_DIR, OUTPUT_DIR):
+        """Tạo ``discovery/sql`` và ``discovery/output[.<env>]`` nếu chưa có (Req 14.1)."""
+        for rel in (SQL_DIR, self.output_dir):
             target = self._safe_target(rel.split("/"))
             if target.exists() and not target.is_dir():
                 raise WriteNotAllowed(f"{rel} tồn tại nhưng không phải thư mục")
@@ -471,7 +547,7 @@ class ArtifactWriter:
         """Ghi (tạo mới hoặc ghi đè) một trong ``DOC_NAMES`` dưới ``docs/`` (Req 14.2, 21.1)."""
         target = self.doc_target(name)
         target.parent.mkdir(parents=True, exist_ok=True)
-        self._safe_target((DOCS_DIR, target.name))
+        self._safe_target((*self._docs_parts, target.name))
         self._write_text(target, text)
         return target
 

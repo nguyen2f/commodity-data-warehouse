@@ -42,6 +42,13 @@ _BASE_IGNORE = (
     "warehouse/local/",
     "etl/local/",
     "analytics/local/",
+    # Env_Local_Root của stg/uat (dwh-env-config Req 11.1), như `.gitignore` thật.
+    "discovery/output.*/",
+    "warehouse/local.*/",
+    "etl/local.*/",
+    "analytics/local.*/",
+    "ops/local.*/",
+    "/docs.*/",
 )
 BASE_GITIGNORE = "\n".join([*_BASE_IGNORE, ""])
 
@@ -332,8 +339,9 @@ def test_clean_repo_has_no_findings_and_local_only_ignored(tmp_repo: TmpRepo, re
     assert result.findings == ()
     assert result.appended == ()
     assert result.ignored_ok is True
-    # git check-ignore xác nhận cả 7 Local_Only_Artifact bắt buộc bị bỏ qua (Req 15.4).
-    assert len(REQUIRED_IGNORED) == 7
+    # git check-ignore xác nhận cả 7 Local_Only_Artifact bắt buộc của mỗi môi trường dev, stg, uat bị bỏ
+    # qua (Req 15.4; dwh-env-config Req 11.2).
+    assert len(REQUIRED_IGNORED) == 21
     assert _check_ignored(tmp_repo, reused, REQUIRED_IGNORED) == set(REQUIRED_IGNORED)
     assert _check_ignored(tmp_repo, reused, (HISTORY, LOCAL_GUIDE, ".env")) == {HISTORY, LOCAL_GUIDE, ".env"}
 

@@ -222,7 +222,9 @@ def test_write_and_print_writes_report_and_prints(tmp_path):
     printed: list[str] = []
     m = _model()
     path = write_and_print(m, _secret(), _publication(), writer, out=printed.append)
-    expected = render(m, _secret(), _publication())
+    # Writer mặc định là dev: report có dòng "Môi trường: DEV" (dwh-env-config Req 9.4).
+    expected = render(m, _secret(), _publication(), env_label="DEV")
+    assert "Môi trường: DEV" in expected
     assert path == tmp_path.resolve().joinpath(*CHECKPOINT_RELPATH.split("/"))
     assert path.read_text(encoding="utf-8") == expected
     assert printed == [expected]

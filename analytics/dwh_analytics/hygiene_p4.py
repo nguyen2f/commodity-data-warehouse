@@ -52,9 +52,9 @@ from typing import Any
 from .models import HygieneFinding, HygieneResult
 from .paths import (
     ANALYTICS_DIR,
-    ANALYTICS_LOCAL_DIR,
     CHECKPOINT_P4_PATH,
     DASHBOARD_PATH,
+    ENV_RESOLUTION,
     KPI_RESULTS_PATH,
     LOCAL_GUIDE_PATH,
     MOCKUP_PATH,
@@ -64,6 +64,7 @@ from .paths import (
     SNAPSHOT_PATH,
     VIEW_MIGRATION_PATH,
     WAREHOUSE_DIR,
+    environment,
 )
 
 __all__ = [
@@ -105,7 +106,19 @@ def _norm(relpath: str) -> str:
 # ---------------------------------------------------------------------------
 
 PHASE4_SCOPE_DIRS: tuple[str, ...] = (_rel(ANALYTICS_DIR),)
-_LOCAL_PREFIX = _rel(ANALYTICS_LOCAL_DIR) + "/"
+
+# Env_Local_Root của cả ba môi trường (dev, stg, uat), không phụ thuộc Current_Branch (dwh-env-config
+# Req 11.2, D-EC-7).
+_ACTIVE_ROOTS = ENV_RESOLUTION.roots
+_ENV_ROOTS = tuple(environment.roots_for(e, REPO_ROOT) for e in environment.VALID_ENVS)
+_LOCAL_PREFIXES = tuple(_rel(r.analytics_local) + "/" for r in _ENV_ROOTS)
+
+
+def _in_env(roots: Any, root_name: str, path: Path) -> str:
+    """``path`` (trong Env_Local_Root ``root_name`` của Active_Environment) đặt lại vào ``roots``."""
+    return _rel(getattr(roots, root_name) / path.relative_to(getattr(_ACTIVE_ROOTS, root_name)))
+
+
 _POWERBI_PREFIX = _rel(POWERBI_DIR) + "/"
 
 PHASE4_EXTRA_FILES: tuple[str, ...] = (
@@ -121,14 +134,18 @@ PHASE4_EXTRA_FILES: tuple[str, ...] = (
 # File gốc Phase 4 chỉ append; được quét toàn bộ nội dung.
 PHASE4_ROOT_FILES: tuple[str, ...] = (".gitignore", "README.md")
 
-# Local_Only_Artifact bắt buộc bị ``.gitignore`` bỏ qua (Req 13.4). Đường dẫn chưa tồn tại vẫn kiểm được.
-REQUIRED_IGNORED: tuple[str, ...] = (
-    _rel(KPI_RESULTS_PATH),
-    _rel(RECONCILIATION_PATH),
-    _rel(CHECKPOINT_P4_PATH),
-    _rel(MOCKUP_PATH),
-    _rel(DASHBOARD_PATH),
-    _rel(LOCAL_GUIDE_PATH),
+# Local_Only_Artifact bắt buộc bị ``.gitignore`` bỏ qua (Req 13.4), lặp cho cả ba môi trường theo thứ tự
+# dev, stg, uat. Đường dẫn chưa tồn tại vẫn kiểm được.
+_REQUIRED_LOCAL: tuple[tuple[str, Path], ...] = (
+    ("analytics_local", KPI_RESULTS_PATH),
+    ("analytics_local", RECONCILIATION_PATH),
+    ("analytics_local", CHECKPOINT_P4_PATH),
+    ("analytics_local", MOCKUP_PATH),
+    ("analytics_local", DASHBOARD_PATH),
+    ("docs", LOCAL_GUIDE_PATH),
+)
+REQUIRED_IGNORED: tuple[str, ...] = tuple(
+    _in_env(roots, name, path) for roots in _ENV_ROOTS for name, path in _REQUIRED_LOCAL
 )
 
 _SCOPE_PREFIXES = tuple(d + "/" for d in PHASE4_SCOPE_DIRS)
@@ -152,12 +169,12 @@ def is_phase4_committable(relpath: str) -> bool:
     p = _norm(relpath)
     if p in PHASE4_EXTRA_FILES or p in PHASE4_ROOT_FILES:
         return True
-    return p.startswith(_SCOPE_PREFIXES) and not p.startswith(_LOCAL_PREFIX)
+    return p.startswith(_SCOPE_PREFIXES) and not p.startswith(_LOCAL_PREFIXES)
 
 
 def _is_local_only(relpath: str) -> bool:
     p = _norm(relpath)
-    return p.startswith(_LOCAL_PREFIX) and len(p) > len(_LOCAL_PREFIX)
+    return any(p.startswith(prefix) and len(p) > len(prefix) for prefix in _LOCAL_PREFIXES)
 
 
 # ---------------------------------------------------------------------------
@@ -272,7 +289,8 @@ def find_host_literals(text: str) -> list[int]:
 # Append .gitignore / README.md (Req 13.3)
 # ---------------------------------------------------------------------------
 
-GITIGNORE_PATTERN = _LOCAL_PREFIX  # "analytics/local/"
+# Mẫu Legacy_Layout cố định (không theo nhánh); ``analytics/local.*/`` của stg/uat đã có trong ``.gitignore``.
+GITIGNORE_PATTERN = _rel(environment.roots_for("dev", REPO_ROOT).analytics_local) + "/"  # "analytics/local/"
 GITIGNORE_LINES: tuple[str, ...] = (
     "# Phase 4 local-only (KPI_Results_File, Reconciliation_File, Dashboard_Mockup, Checkpoint_Report_P4)",
     GITIGNORE_PATTERN,
@@ -561,7 +579,7 @@ def run_hygiene(
     - ``apply_append``: ``False`` để chỉ quét, không ghi file nào.
     - ``reused``: namespace ``Reused``; mặc định ``reuse.reused()``.
 
-    ``HygieneResult.ignored_ok`` đúng khi ``git check-ignore`` chạy được và cả 6 đường dẫn
+    ``HygieneResult.ignored_ok`` đúng khi ``git check-ignore`` chạy được và mọi đường dẫn
     ``REQUIRED_IGNORED`` bị bỏ qua. ``GitGuardViolation`` được raise lên.
     """
     if reused is None:

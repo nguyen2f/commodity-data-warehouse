@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 
 from dwh_analytics import dashboard as dashboard_mod
-from dwh_analytics import mockup
+from dwh_analytics import mockup, paths
 from dwh_analytics.__main__ import RUN_STEPS, Deps, main
 from dwh_analytics.dashboard_html import audit_html, extract_data_block
 from dwh_analytics.guide import DASHBOARD_HTML, DASHBOARD_README, render_local_guide, summarize_kpis
@@ -61,6 +61,12 @@ def _kpi_results() -> tuple[dict[str, Any], str]:
         "views": {"v_powerbi_trading_overview": overview, "v_member_market_share": share},
     }
     return doc, member
+
+
+def _dev_resolution(repo: Path) -> Any:
+    """Env_Resolution ``dev`` giả với Env_Local_Root trong ``repo`` (Env_Guard giả không ghi marker)."""
+    env = paths.environment
+    return env.EnvResolution("dev", "dev", "DEV", None, None, env.roots_for("dev", repo))
 
 
 class Harness:
@@ -128,6 +134,8 @@ class Harness:
             write_dashboard=self.write_dashboard,
             open_file=self.open_file,
             now=lambda: FIXED_NOW,
+            env_resolution=_dev_resolution(self.tmp),
+            env_guard=lambda _res, _write, _read: paths.environment.GuardResult(refused=False),
         )
 
     def main(self, argv: list[str]) -> int:
@@ -227,7 +235,8 @@ def test_run_has_dashboard_step_and_never_opens(tmp_path: Path) -> None:
 
 def test_phase4_lists_include_dashboard_html() -> None:
     assert DASHBOARD_REL in REQUIRED_IGNORED
-    assert len(REQUIRED_IGNORED) == 6
+    # 6 Local_Only_Artifact cho mỗi môi trường dev, stg, uat (dwh-env-config Req 11.2).
+    assert len(REQUIRED_IGNORED) == 18
     assert ("Dashboard_HTML", DASHBOARD_REL) in LOCAL_ARTIFACTS
     assert "analytics/DASHBOARD.md" in PHASE4_COMMITTABLE
     assert DASHBOARD_HTML == DASHBOARD_REL and DASHBOARD_README == "analytics/DASHBOARD.md"

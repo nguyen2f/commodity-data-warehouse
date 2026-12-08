@@ -17,6 +17,11 @@ Hai loại đích:
     sau lần ``initdb`` đầu tiên. Thư mục không rỗng mà thiếu file đánh dấu hợp lệ bị từ chối, nên
     ETL_Tool không bao giờ khởi chạy postgres trên một thư mục lạ. Data dir không phải
     ``run-*`` nên ``cleanup`` của Phase 2 không đụng tới.
+  * Env_Marker ``.dwh_env.json`` (dwh-env-config, Req 5.6) nằm cạnh ``.dwh_etl_persistent``: trước khi
+    khởi chạy postgres, ``environment.marker_decision`` kiểm data dir theo Active_Environment; marker
+    của môi trường khác/hỏng → ``DwhTargetError(ENV_*)``, không khởi chạy, không ghi file. Data dir
+    mới được đánh dấu sau ``initdb`` lần đầu; data dir ``dev`` cũ chưa có marker được nhận nuôi (chỉ
+    ghi thêm ``.dwh_env.json``, mode ``"x"``).
   * Chỉ loopback (Req 3.2): host trong URI của pgserver phải là IP literal loopback
     (``runner.check_target`` của Phase 2, kèm token chỉ đối tượng này biết); sau khi kết nối,
     ``inet_server_addr()`` phải là loopback; ``check_server_info`` của Phase 2 kiểm
@@ -61,11 +66,13 @@ from typing import Any, Literal
 
 from .config_etl import choose_target_kind, same_endpoint
 from .models import DwhDbConfig
-from .paths import MANIFEST_PATH, MIGRATIONS_DIR, PERSISTENT_DWH_DIR
+from .paths import ENV_RESOLUTION, MANIFEST_PATH, MIGRATIONS_DIR, PERSISTENT_DWH_DIR, REPO_ROOT
+from .paths import environment as _environment
 
 __all__ = [
     "APPLICATION_NAME",
     "CONNECT_TIMEOUT_S",
+    "ENV_MARKER_NAME",
     "MARKER_NAME",
     "MARKER_TOOL",
     "PG_MAJOR",
@@ -90,6 +97,10 @@ PG_MAJOR = 16
 MARKER_NAME = ".dwh_etl_persistent"
 MARKER_TOOL = "etl_pipeline"
 MARKER_MAX_BYTES = 4096
+# Env_Marker (dwh-env-config, Req 5.6): ``.dwh_env.json`` cạnh ``.dwh_etl_persistent``.
+ENV_MARKER_NAME = _environment.MARKER_NAME
+# Giá trị mặc định của tham số ``environment``: Active_Environment của Git_Repo (paths.ENV_RESOLUTION).
+_ACTIVE_ENV: Any = object()
 PG_VERSION_FILE = "PG_VERSION"
 PIDFILE_NAME = "postmaster.pid"
 STOP_TIMEOUT_S = 30.0
@@ -116,7 +127,8 @@ _TX_UNKNOWN = 4
 class DwhTargetError(Exception):
     """DWH_Target không dùng được. ``cause`` là mã nguyên nhân, ``detail`` là thông tin ngắn.
 
-    Mã ``cause``: ``DATA_DIR_IS_LINK``, ``DATA_DIR_NOT_DIRECTORY``, ``DATA_DIR_NOT_ETL``,
+    Mã ``cause``: mã ``ENV_*`` của Env_Marker (``ENV_MARKER_MISMATCH``, ``ENV_MARKER_INVALID``,
+    ``ENV_MARKER_MISSING``) hoặc của Env_Resolution, ``DATA_DIR_IS_LINK``, ``DATA_DIR_NOT_DIRECTORY``, ``DATA_DIR_NOT_ETL``,
     ``DATA_DIR_UNREADABLE``, ``START_FAILED``, ``NOT_STARTED``, ``CONNECT_FAILED``, ``MAJOR_VERSION``,
     ``NOT_LOOPBACK``, ``CONNECTION_IN_TRANSACTION``, ``MIGRATION_SET_INVALID``, ``MIGRATION_FAILED``,
     ``SCHEMA_MISMATCH``. ``log_tail``: tối đa 50 dòng cuối log postgres (chỉ để ghi ``run.log``).
@@ -346,6 +358,9 @@ class PersistentEmbeddedTarget:
     ``pg_ctl_stop(pgdata)``: mặc định ``embedded_pg.pgserver_pg_ctl_stop``. ``processes``: mặc định
     ``embedded_pg.PsutilProcesses()`` (chỉ nhận tiến trình tên ``postgres`` là server).
     ``connect``: thay ``psycopg2.connect`` trong test.
+    ``environment``: Active_Environment sở hữu data dir (mặc định của ``paths.ENV_RESOLUTION``).
+    Trước khi khởi chạy postgres, Env_Marker ``.dwh_env.json`` của data dir được kiểm bằng
+    ``environment.marker_decision`` (Req 5.6); ``None`` (môi trường không xác định) → từ chối.
     """
 
     kind: TargetKind = "EMBEDDED"
@@ -354,6 +369,7 @@ class PersistentEmbeddedTarget:
         self,
         data_dir: Path = PERSISTENT_DWH_DIR,
         *,
+        environment: str | None = _ACTIVE_ENV,
         ccp_endpoint: tuple[str, int] | None = None,
         server_factory: Callable[..., Any] | None = None,
         pg_ctl_stop: Callable[[Path], None] | None = None,
@@ -364,6 +380,13 @@ class PersistentEmbeddedTarget:
         stop_timeout_s: float = STOP_TIMEOUT_S,
     ) -> None:
         self.data_dir = Path(os.path.abspath(Path(data_dir)))
+        if environment is _ACTIVE_ENV:
+            self.environment: str | None = ENV_RESOLUTION.environment
+            self._env_error: str | None = ENV_RESOLUTION.error
+        else:
+            self.environment = environment
+            self._env_error = None
+        self._env_marker_pending = False
         self._ccp_endpoint = ccp_endpoint
         self._server_factory = server_factory
         self._pg_ctl_stop = pg_ctl_stop
@@ -411,13 +434,14 @@ class PersistentEmbeddedTarget:
         d = self.data_dir
         if _is_link(d):
             raise DwhTargetError("DATA_DIR_IS_LINK")
+        if d.exists() and not d.is_dir():
+            raise DwhTargetError("DATA_DIR_NOT_DIRECTORY")
+        self._check_env_marker()  # trước mọi thao tác ghi và trước khi khởi chạy postgres
         if not d.exists():
             d.parent.mkdir(parents=True, exist_ok=True)
             if _is_link(d.parent):
                 raise DwhTargetError("DATA_DIR_IS_LINK", "parent")
             return True
-        if not d.is_dir():
-            raise DwhTargetError("DATA_DIR_NOT_DIRECTORY")
         try:
             empty = not any(d.iterdir())
         except OSError as exc:
@@ -442,6 +466,45 @@ class PersistentEmbeddedTarget:
         with contextlib.suppress(FileExistsError):
             with open(self.data_dir / MARKER_NAME, "x", encoding="utf-8", newline="\n") as fh:
                 fh.write(json.dumps(marker, ensure_ascii=False, sort_keys=True) + "\n")
+
+    # -- Env_Marker (dwh-env-config) -------------------------------------
+
+    def _env_root_text(self) -> str:
+        try:
+            return self.data_dir.relative_to(REPO_ROOT).as_posix()
+        except ValueError:
+            return self.data_dir.name
+
+    def _check_env_marker(self) -> None:
+        """Kiểm Env_Marker ``.dwh_env.json`` của data dir (Req 5.1–5.6); chỉ đọc.
+
+        ``REFUSE`` → ``DwhTargetError(<mã ENV_*>)`` trước khi khởi chạy postgres, không tạo, ghi hay
+        xóa file nào (``.dwh_etl_persistent`` không bị chạm). ``WRITE``/``ADOPT`` → ghi Env_Marker sau
+        khi server khởi chạy (``_write_env_marker``). Data dir của ``dev`` là Legacy_Layout nên được
+        nhận nuôi khi đã có dữ liệu mà chưa có Env_Marker.
+        """
+        env = self.environment
+        if env is None:
+            raise DwhTargetError(self._env_error or _environment.ENV_NAME_INVALID, "environment unresolved")
+        try:
+            state = _environment.read_root_state(self.data_dir)
+            action = _environment.marker_decision(state, env, env == "dev")
+        except _environment.EnvError as exc:
+            raise DwhTargetError(exc.code, "environment") from None
+        except OSError as exc:
+            raise DwhTargetError("DATA_DIR_UNREADABLE", type(exc).__name__) from None
+        if action.refused:
+            code = action.code or _environment.ENV_MARKER_INVALID
+            raise DwhTargetError(code, f"root={self._env_root_text()} {action.detail}".strip())
+        self._env_marker_pending = action.kind in (_environment.MARKER_WRITE, _environment.MARKER_ADOPT)
+
+    def _write_env_marker(self) -> None:
+        """Ghi Env_Marker mode ``"x"`` (không ghi đè) cạnh ``.dwh_etl_persistent``."""
+        if not self._env_marker_pending or self.environment is None:
+            return
+        self._env_marker_pending = False
+        with contextlib.suppress(FileExistsError):
+            _environment.write_marker(self.data_dir, self.environment)
 
     # -- start -----------------------------------------------------------
 
@@ -478,6 +541,7 @@ class PersistentEmbeddedTarget:
             self._server = server
             if needs_marker:
                 self._write_marker()
+            self._write_env_marker()  # sau initdb lần đầu, hoặc nhận nuôi data dir dev cũ
             try:
                 host, port, user, dbname = ep.parse_server_uri(server.get_uri())
             except m.EmbeddedPgUnavailable as exc:

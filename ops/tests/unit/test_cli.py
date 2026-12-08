@@ -19,6 +19,7 @@ from dwh_ops.exit_codes import EXIT_CHAIN, EXIT_GUARD, EXIT_INPUT, EXIT_LOCKED, 
 from dwh_ops.history import read_history
 from dwh_ops.lock import current_lock_info, encode_lock, read_lock
 from dwh_ops.models import AttemptResult
+from dwh_ops import paths
 from dwh_ops.paths import JOB_PATH
 
 from tests.conftest import FakeClock, FakeSleep
@@ -111,9 +112,17 @@ def _deps(tmp_path: Path, jobs_dir: Path, *, env: dict[str, str] | None = None,
         sleep=FakeSleep(clock),
         now=clock.utcnow,
         new_run_id=lambda _moment: RUN_ID,
+        # Env_Resolution DEV trên repo tạm: Env_Guard thật chỉ ghi Env_Marker trong tmp_path.
+        env_resolution=_tmp_resolution(tmp_path),
     )
     values.update(overrides)
     return Deps(**values)
+
+
+def _tmp_resolution(root: Path) -> Any:
+    env = paths.environment
+    return env.EnvResolution(branch="feature/test", environment="dev", label="DEV", error=None,
+                             secret_file=None, roots=env.roots_for("dev", root))
 
 
 @pytest.fixture

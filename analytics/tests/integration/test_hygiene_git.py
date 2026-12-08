@@ -47,6 +47,12 @@ _BASE_IGNORE = (
     "discovery/output/",
     "warehouse/local/",
     "etl/local/",
+    # Env_Local_Root của stg/uat (dwh-env-config Req 11.1), như `.gitignore` thật.
+    "discovery/output.*/",
+    "warehouse/local.*/",
+    "etl/local.*/",
+    "analytics/local.*/",
+    "/docs.*/",
 )
 BASE_GITIGNORE = "\n".join([*_BASE_IGNORE, ""])
 BASE_README = "# Repo tạm cho test hygiene Phase 4\n"
@@ -365,8 +371,9 @@ def test_clean_repo_has_no_findings_and_local_only_ignored(tmp_repo: TmpRepo, re
     assert result.findings == ()
     assert result.appended == ()
     assert result.ignored_ok is True
-    # git check-ignore xác nhận cả 6 Local_Only_Artifact bắt buộc bị bỏ qua (Req 13.4; Dashboard_HTML Req 13.2).
-    assert len(REQUIRED_IGNORED) == 6
+    # git check-ignore xác nhận cả 6 Local_Only_Artifact bắt buộc của mỗi môi trường dev, stg, uat bị bỏ
+    # qua (Req 13.4; Dashboard_HTML Req 13.2; dwh-env-config Req 11.2).
+    assert len(REQUIRED_IGNORED) == 18
     assert "analytics/local/dashboard/index.html" in REQUIRED_IGNORED
     assert _check_ignored(tmp_repo, reused, REQUIRED_IGNORED) == set(REQUIRED_IGNORED)
     # File local-only đang tồn tại không hiện trong danh sách Committable.

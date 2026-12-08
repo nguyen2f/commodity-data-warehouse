@@ -33,3 +33,10 @@ etl/local/
 analytics/local/
 # Phase 5 local-only (Run_History, Step_Log, Ops_Report, Source_Reconciliation_File, Health_File, Scheduler_Definition, Checkpoint_Report_P5)
 ops/local/
+# Env_Local_Root of stg/uat (dwh-env-config): sibling folders with suffix .<env>
+discovery/output.*/
+warehouse/local.*/
+etl/local.*/
+analytics/local.*/
+ops/local.*/
+/docs.*/

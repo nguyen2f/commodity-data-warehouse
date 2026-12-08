@@ -9,6 +9,9 @@ Kiểm tra (mỗi kiểm tra ``PASS`` hoặc ``FAIL`` kèm lý do ngắn, không
 ==================  ==========================================================================
 Mã                  Điều kiện
 ==================  ==========================================================================
+``PC_ENVIRONMENT``  Env_Guard đạt (chỉ kiểm, không ghi marker) và Env_Marker của Ops_Local_Root,
+                    Warehouse_Local_Root, Persistent_DWH_Dir bằng Active_Environment (dwh-env-config
+                    Req 9.6)
 ``PC_TESTS``        Test_Results_Marker có đúng bốn bộ ``phase2``..``phase5`` exit 0, không timeout,
                     fingerprint bằng Committable_Fingerprint hiện tại
 ``PC_MIGRATIONS``   Migration_Set đọc được, số thứ tự liên tiếp từ ``001``, ``migrations.lint`` (Phase
@@ -25,7 +28,8 @@ Mã                  Điều kiện
 ``PC_CHECKLIST``    Promotion_Checklist có đủ ``REQUIRED_CHECKLIST_HEADINGS``
 ==================  ==========================================================================
 
-Kết quả ghi vào Promotion_Check_File; mã thoát 0 khi mọi kiểm tra ``PASS``, ``EXIT_NOT_READY`` (11)
+Kết quả ghi vào Promotion_Check_File (kèm khóa ``environment`` = Active_Environment, dwh-env-config
+Req 9.5); mã thoát 0 khi mọi kiểm tra ``PASS``, ``EXIT_NOT_READY`` (11)
 trong trường hợp còn lại (Req 12.5). Lỗi không mong đợi của một kiểm tra chỉ làm kiểm tra đó ``FAIL``
 với tên lớp ngoại lệ làm lý do.
 """
@@ -42,13 +46,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
+from . import paths as _paths
 from .exit_codes import EXIT_NOT_READY, EXIT_OK
 from .paths import (
     ENV_PATH,
+    ENV_RESOLUTION,
     HEALTH_THRESHOLDS_PATH,
     HISTORY_PATH,
     MANIFEST_PATH,
     MIGRATIONS_DIR,
+    OPS_LOCAL_DIR,
+    PERSISTENT_DWH_DIR,
     PHASE4_RECONCILIATION_PATH,
     PROMOTION_CHECK_PATH,
     PROMOTION_CHECKLIST_PATH,
@@ -57,10 +65,12 @@ from .paths import (
     SOURCE_RECON_PATH,
     TEST_RESULTS_PATH,
     VIEW_MANIFEST_PATH,
+    WAREHOUSE_LOCAL_DIR,
 )
 
 __all__ = [
     "CHECK_CODES",
+    "ENVIRONMENT_ROOTS",
     "DEFAULT_MAX_EVIDENCE_AGE_DAYS",
     "HYGIENE_CODES",
     "REQUIRED_CHECKLIST_HEADINGS",
@@ -69,6 +79,7 @@ __all__ = [
     "PromotionDeps",
     "SnapshotMissing",
     "check_checklist",
+    "check_environment",
     "check_evidence",
     "check_migrations",
     "check_tests",
@@ -86,6 +97,7 @@ REQUIRED_SUITES: tuple[str, ...] = ("phase2", "phase3", "phase4", "phase5")
 ACCEPTED_RECON_STATUSES: frozenset[str] = frozenset({"PASS", "SOURCE_DELETED"})
 HYGIENE_CODES: tuple[str, ...] = ("PC_HYGIENE_P2", "PC_HYGIENE_P3", "PC_HYGIENE_P4", "PC_HYGIENE_P5")
 CHECK_CODES: tuple[str, ...] = (
+    "PC_ENVIRONMENT",
     "PC_TESTS",
     "PC_MIGRATIONS",
     *HYGIENE_CODES,
@@ -107,7 +119,11 @@ REQUIRED_CHECKLIST_HEADINGS: tuple[str, ...] = (
     "Rollback",
     "Thay đổi cần có ở Analytics_Tool và Ops_Tool",
     "Lập lịch trên server",
+    "Môi trường theo nhánh",
 )
+
+# Root có Env_Marker phải bằng Active_Environment cho PC_ENVIRONMENT (dwh-env-config Req 9.6).
+ENVIRONMENT_ROOTS: tuple[str, ...] = ("ops_local", "warehouse_local", "persistent_dwh")
 
 DEFAULT_MAX_EVIDENCE_AGE_DAYS = 7.0
 _SECONDS_PER_DAY = 86400.0
@@ -136,6 +152,55 @@ def _pass(code: str, reason: str = "") -> PromotionCheck:
 
 def _fail(code: str, reason: str) -> PromotionCheck:
     return PromotionCheck(code, FAIL, reason)
+
+
+# ---------------------------------------------------------------------------
+# PC_ENVIRONMENT (thuần)
+# ---------------------------------------------------------------------------
+
+# Giá trị ``owners`` khi Env_Marker có nhưng không hợp lệ (vắng marker là ``None``).
+MARKER_INVALID_OWNER = "?"
+
+
+def check_environment(
+    resolution: Any,
+    guard: Any,
+    owners: Mapping[str, str | None],
+) -> PromotionCheck:
+    """``PC_ENVIRONMENT`` (thuần; dwh-env-config Req 9.6).
+
+    Đạt khi ``resolution`` không có lỗi, ``guard`` (``GuardResult``) không từ chối và mọi root trong
+    ``ENVIRONMENT_ROOTS`` có Env_Marker (``owners[root]``) bằng Active_Environment. ``owners`` ánh xạ
+    tên root → Environment_Name trong marker, ``None`` khi vắng, ``MARKER_INVALID_OWNER`` khi hỏng.
+    Lý do chỉ gồm mã, tên root và Environment_Name.
+    """
+    code = "PC_ENVIRONMENT"
+    env = getattr(resolution, "environment", None)
+    error = getattr(resolution, "error", None)
+    if resolution is None or error is not None or env is None:
+        return _fail(code, f"ENV_UNRESOLVED: {error or 'ENV_HEAD_INVALID'}")
+    if guard is None:
+        return _fail(code, "GUARD_NOT_RUN")
+    if getattr(guard, "refused", True):
+        return _fail(code, f"GUARD_REFUSED: {getattr(guard, 'code', None) or 'ENV_MARKER_INVALID'}")
+    missing = [r for r in ENVIRONMENT_ROOTS if owners.get(r) is None]
+    invalid = [r for r in ENVIRONMENT_ROOTS if owners.get(r) == MARKER_INVALID_OWNER]
+    other = [
+        f"{r}={owners[r]}"
+        for r in ENVIRONMENT_ROOTS
+        if owners.get(r) not in (None, MARKER_INVALID_OWNER, env)
+    ]
+    problems: list[str] = []
+    if missing:
+        problems.append("ENV_MARKER_MISSING: " + ", ".join(missing))
+    if invalid:
+        problems.append("ENV_MARKER_INVALID: " + ", ".join(invalid))
+    if other:
+        problems.append(f"ENV_MARKER_MISMATCH: {', '.join(other)} active={env}")
+    if problems:
+        return _fail(code, "; ".join(problems))
+    label = getattr(resolution, "label", None) or env
+    return _pass(code, f"{label}: Env_Marker {', '.join(ENVIRONMENT_ROOTS)} = {env}")
 
 
 # ---------------------------------------------------------------------------
@@ -479,9 +544,10 @@ def _utc_now() -> datetime:
 class PromotionDeps:
     """I/O của Promotion_Check, thay được trong test. Không có trường nào mở kết nối database.
 
-    ``current_fingerprint``, ``migration_check`` và ``hygiene_runners`` để ``None`` thì dùng bản thật
-    (``git ls-files`` qua ``GitRunner``, đọc Migration_Set từ đĩa, ``run_hygiene`` từng phase ở chế độ
-    không append).
+    ``environment_check``, ``current_fingerprint``, ``migration_check`` và ``hygiene_runners`` để
+    ``None`` thì dùng bản thật (Env_Guard chỉ đọc + Env_Marker của ``ENVIRONMENT_ROOTS``, ``git
+    ls-files`` qua ``GitRunner``, đọc Migration_Set từ đĩa, ``run_hygiene`` từng phase ở chế độ không
+    append).
     """
 
     repo_root: Path = REPO_ROOT
@@ -497,6 +563,11 @@ class PromotionDeps:
     schema_manifest_path: Path = MANIFEST_PATH
     snapshot_path: Path = SNAPSHOT_PATH
     env_path: Path = ENV_PATH
+    env_resolution: Any = ENV_RESOLUTION
+    ops_local_dir: Path = OPS_LOCAL_DIR
+    warehouse_local_dir: Path = WAREHOUSE_LOCAL_DIR
+    persistent_dwh_dir: Path = PERSISTENT_DWH_DIR
+    environment_check: Callable[[], PromotionCheck] | None = None
     current_fingerprint: Callable[[], str] | None = None
     migration_check: Callable[[], PromotionCheck] | None = None
     hygiene_runners: Mapping[str, Callable[[], Any]] | None = None
@@ -508,6 +579,35 @@ def _reused() -> Any:
     from .reuse import reused  # noqa: PLC0415
 
     return reused()
+
+
+def _marker_owner(env_mod: Any, root: Path) -> str | None:
+    """Environment_Name trong Env_Marker của ``root`` (chỉ đọc); ``None`` khi vắng."""
+    state = env_mod.read_root_state(Path(root))
+    if state.marker is None:
+        return None
+    if not state.marker.is_regular_file:
+        return MARKER_INVALID_OWNER
+    return env_mod.parse_marker(state.marker.content) or MARKER_INVALID_OWNER
+
+
+def _real_environment_check(deps: PromotionDeps) -> Callable[[], PromotionCheck]:
+    def run() -> PromotionCheck:
+        env_mod = _paths.environment
+        resolution = deps.env_resolution
+        roots = {
+            "ops_local": Path(deps.ops_local_dir),
+            "warehouse_local": Path(deps.warehouse_local_dir),
+            "persistent_dwh": Path(deps.persistent_dwh_dir),
+        }
+        if getattr(resolution, "error", None) is not None or getattr(resolution, "environment", None) is None:
+            return check_environment(resolution, None, {})
+        # Env_Guard chỉ kiểm: mọi root ở roots_to_read nên không ghi marker nào.
+        guard = env_mod.run_guard(resolution, (), tuple(roots[r] for r in ENVIRONMENT_ROOTS))
+        owners = {name: _marker_owner(env_mod, root) for name, root in roots.items()}
+        return check_environment(resolution, guard, owners)
+
+    return run
 
 
 def _real_fingerprint(deps: PromotionDeps) -> Callable[[], str]:
@@ -584,10 +684,13 @@ def _guarded(code: str, fn: Callable[[], PromotionCheck]) -> PromotionCheck:
         return _fail(code, f"ERROR {type(exc).__name__}")
 
 
-def promotion_payload(generated_at: str, checks: Sequence[PromotionCheck]) -> dict[str, Any]:
-    """Nội dung Promotion_Check_File (thuần)."""
+def promotion_payload(
+    generated_at: str, checks: Sequence[PromotionCheck], environment: str | None = None
+) -> dict[str, Any]:
+    """Nội dung Promotion_Check_File (thuần); ``environment`` là Active_Environment (``None`` khi chưa xác định)."""
     ready = bool(checks) and all(c.passed for c in checks)
     return {
+        "environment": environment,
         "generated_at": generated_at,
         "status": "READY" if ready else "NOT_READY",
         "checks": [{"code": c.code, "status": c.status, "reason": c.reason} for c in checks],
@@ -617,8 +720,9 @@ def run_promotion_check(deps: PromotionDeps | None = None) -> int:
     fp_fn = d.current_fingerprint or _real_fingerprint(d)
     mig_fn = d.migration_check or _real_migration_check(d)
     hygiene = dict(d.hygiene_runners) if d.hygiene_runners is not None else _real_hygiene_runners(d)
+    env_fn = d.environment_check or _real_environment_check(d)
 
-    checks: list[PromotionCheck] = []
+    checks: list[PromotionCheck] = [_guarded("PC_ENVIRONMENT", env_fn)]
 
     def tests() -> PromotionCheck:
         marker = _read_json(Path(d.marker_path))
@@ -654,7 +758,11 @@ def run_promotion_check(deps: PromotionDeps | None = None) -> int:
         checks.extend(_fail(c, reason) for c in ("PC_CHAIN_EVIDENCE", "PC_SOURCE_RECON", "PC_ANALYTICS_RECON"))
     checks.append(_guarded("PC_CHECKLIST", lambda: check_checklist(_read_text(Path(d.checklist_path)))))
 
-    payload = promotion_payload(d.now().isoformat(timespec="seconds"), checks)
+    payload = promotion_payload(
+        d.now().isoformat(timespec="seconds"),
+        checks,
+        getattr(d.env_resolution, "environment", None),
+    )
     _write_json(Path(d.output_path), payload)
     for c in checks:
         d.log(f"promotion-check: {c.code} {c.status}" + (f" - {c.reason}" if c.reason else ""))

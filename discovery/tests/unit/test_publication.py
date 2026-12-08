@@ -26,9 +26,13 @@ def _ip(*octets: int) -> str:
 
 def test_is_local_only_path() -> None:
     yes = [".env", ".env.local", "sub/.env", "docs/SOURCE_SCHEMA.md", "docs\\X.md",
-           "discovery/output/x.json", "discovery/output/confirmed_meanings.json", "discovery/output/a/b.csv"]
+           "discovery/output/x.json", "discovery/output/confirmed_meanings.json", "discovery/output/a/b.csv",
+           # Env_Local_Root của stg/uat (dwh-env-config Req 11.2): mọi file dưới thư mục anh em.
+           "docs.stg/SOURCE_SCHEMA.md", "docs.uat/sub/x.json", "discovery/output.stg/x.json",
+           "discovery/output.uat/confirmed_meanings.json"]
     no = [".env.example", "docs/.gitkeep", "docs/sub/X.md", "docs/.md", "README.md",
-          "discovery/sql/Q01.sql", "discovery/output/", "discovery/outputx/a.json", "plan.md"]
+          "discovery/sql/Q01.sql", "discovery/output/", "discovery/outputx/a.json", "plan.md",
+          "docs.stg/", "discovery/output.stg/", "sub/docs.stg/X.md"]
     assert all(pub.is_local_only_path(p) for p in yes)
     assert not any(pub.is_local_only_path(p) for p in no)
 

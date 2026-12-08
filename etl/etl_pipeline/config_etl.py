@@ -14,6 +14,10 @@ Quy tắc chọn đích:
   ``config.is_unset`` của Phase 1).
 - ``dwh_mask_values(cfg)``: mật khẩu và host cần che (Req 5.7).
 
+``env_lookback_days(lookback_by_env, env)`` (dwh-env-config, Req 8.1): Lookback_Window mặc định của
+``run`` lấy từ ``EnvironmentMap.lookback_days`` của Active_Environment (map do Env_Resolver nạp),
+kiểm lại bằng ``capture.validate_lookback_days``.
+
 ``same_endpoint`` dùng để chặn ghi nhầm vào CCP_DB (Req 1.4): so cổng và host đã chuẩn hóa (IP literal,
 IPv6 trong ngoặc vuông, IPv4-mapped IPv6, chữ hoa/thường, dấu chấm cuối; mọi tên/địa chỉ loopback
 coi là cùng một host).
@@ -25,12 +29,15 @@ import ipaddress
 from collections.abc import Mapping
 from typing import Literal
 
+from .capture import validate_lookback_days
 from .models import DwhDbConfig
 
 __all__ = [
     "DWH_VARS",
     "DWH_HOST_VAR",
     "DwhConfigError",
+    "EnvLookbackError",
+    "env_lookback_days",
     "TargetKind",
     "choose_target_kind",
     "dwh_mask_values",
@@ -153,6 +160,24 @@ def same_endpoint(ccp_host: str, ccp_port: int, dwh_host: str, dwh_port: int) ->
     except (TypeError, ValueError):
         return False
     return normalize_host(ccp_host) == normalize_host(dwh_host)
+
+
+class EnvLookbackError(ValueError):
+    """Không lấy được ``lookback_days`` của Active_Environment từ Environment_Map_File."""
+
+
+def env_lookback_days(lookback_by_env: Mapping[str, int], environment: str | None) -> int:
+    """``lookback_days`` của ``environment`` trong Environment_Map_File (Req 8.1). Thuần.
+
+    ``environment`` ``None`` hoặc không có trong map, hoặc giá trị ngoài 0..90 → ``EnvLookbackError``
+    (chỉ mang tên môi trường, không mang giá trị nào khác).
+    """
+    if not isinstance(environment, str) or environment not in lookback_by_env:
+        raise EnvLookbackError(f"Environment_Map_File không có lookback_days cho môi trường {environment!r}")
+    try:
+        return validate_lookback_days(lookback_by_env[environment])
+    except ValueError:
+        raise EnvLookbackError(f"lookback_days của môi trường {environment!r} không hợp lệ") from None
 
 
 def choose_target_kind(dwh_cfg: DwhDbConfig | None) -> TargetKind:

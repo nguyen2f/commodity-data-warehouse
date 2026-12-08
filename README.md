@@ -347,3 +347,23 @@ Các file sau chứa số liệu, log hoặc đường dẫn của máy và bị
 
 Tool kiểm tra trạng thái này bằng các lệnh git chỉ đọc (`git status`, `git ls-files`, `git check-ignore`).
 Data_Engineer tự quyết định commit, push và việc đăng ký Task Scheduler.
+
+## Môi trường theo nhánh
+
+Mỗi nhánh git ứng với đúng một môi trường, theo file committable `config/environments.json` (giống nhau trên mọi nhánh):
+
+| Nhánh | Môi trường |
+|---|---|
+| `dev`, `feature/*` | `dev` (DEV) |
+| `stg` | `stg` (STG) |
+| `uat` | `uat` (UAT) |
+| nhánh khác, ví dụ `main` | bị từ chối |
+
+- Phát triển trên `feature/*`, merge vào `dev`, rồi merge `dev` vào `stg` hoặc `uat`. Checkout nhánh nào thì mọi CLI Phase 1–5 chạy với môi trường của nhánh đó; nhánh được đọc từ `.git/HEAD`.
+- Secret theo môi trường: `.env.dev` (không có thì dùng `.env`), `.env.stg`, `.env.uat`; không bao giờ commit. `ENV_LABEL` bắt buộc là `STG`/`UAT` trong `.env.stg`/`.env.uat`, và CCP_DB của STG/UAT phải khác DEV.
+- DEV giữ nguyên thư mục cục bộ hiện có; `stg`/`uat` dùng thư mục anh em có hậu tố (`discovery/output.stg/`, `warehouse/local.stg/`, `etl/local.stg/`, `analytics/local.stg/`, `ops/local.stg/`, `docs.stg/`, tương tự cho `uat`). Mỗi thư mục có Env_Marker `.dwh_env.json`; thư mục thuộc môi trường khác bị từ chối.
+- Mọi lệnh in dòng đầu `ENVIRONMENT <Env_Label> (branch <nhánh>)`; khi môi trường không rõ hoặc không khớp, lệnh in `ENV_REFUSED <mã>` và thoát mã 3.
+- Kiểm tra sau khi checkout: `dwh_ops env` (chỉ đọc). Chạy chuỗi gắn môi trường: `dwh_ops run --job daily_chain --expect-env stg`.
+- `prod` không được hỗ trợ. STG/UAT chỉ được truy vấn sau khi checkout nhánh tương ứng với Env_Secret_File của nó; lần chạy đầu do Data_Engineer thực hiện. Tool không tạo, checkout hay đổi nhánh.
+
+Quy trình đầy đủ, mã từ chối và cách chạy lần đầu cho một môi trường: mục "Môi trường theo nhánh" trong `ops/README.md`.

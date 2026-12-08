@@ -32,6 +32,7 @@ from tests.conftest import DISCOVERY_DIR, FailingConnectFactory
 from tests.unit.test_pipeline import _InfoSession
 
 HOST = "db.example.invalid"
+ENV_MAP_FILE = DISCOVERY_DIR.parent / "config" / "environments.json"
 
 
 # ---------------------------------------------------------------------------
@@ -60,7 +61,7 @@ def _env_text(password: str, *, drop: str | None = None) -> str:
         "CCP_DB_USER": "u_test",
         "CCP_DB_PASSWORD": password,
         "SOURCE_SCHEMA": "fcom",
-        "ENV_LABEL": "TEST",
+        "ENV_LABEL": "DEV",  # Env_Guard: dev chỉ chấp nhận ENV_LABEL vắng hoặc DEV
     }
     return "".join(f"{k}={v}\n" for k, v in values.items() if k != drop)
 
@@ -69,6 +70,11 @@ def _env_text(password: str, *, drop: str | None = None) -> str:
 def repo(tmp_path: Path) -> _Repo:
     root = tmp_path / "repo"
     (root / "docs").mkdir(parents=True)
+    # Env_Guard: nhánh feature/* ánh xạ dev (Legacy_Layout), map bản sao của repo thật.
+    (root / ".git").mkdir()
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/feature/test\n", encoding="utf-8")
+    (root / "config").mkdir()
+    (root / "config" / "environments.json").write_bytes(ENV_MAP_FILE.read_bytes())
     (root / "docs" / ".gitkeep").write_text("", encoding="utf-8")
     (root / ".gitignore").write_text("# existing\n__pycache__/\n", encoding="utf-8")
     (root / ".env.example").write_text(

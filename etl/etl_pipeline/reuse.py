@@ -6,7 +6,8 @@
 khai của hai phase trước (Req 22.4). Module này không sửa file nào của Phase 1/Phase 2 (Req 22.2).
 
 Phase 1: ``config``, ``connection``, ``sql_guard``, ``masking``, ``secret_scan``, ``private_ip``,
-``git_guard``; hằng ``UPDATE_NAME_TOKENS`` của ``watermark`` (``update_name_tokens``, dùng chọn
+``git_guard``, ``environment`` (Env_Resolver: ``resolve_layout``, ``run_guard``, ``roots_for``,
+``marker_decision``); hằng ``UPDATE_NAME_TOKENS`` của ``watermark`` (``update_name_tokens``, dùng chọn
 Change_Column). Phase 2: ``embedded_pg``, ``runner``, ``migrations``, ``catalog``, ``manifest``,
 ``hygiene``. ``connection`` và ``catalog`` import ``psycopg2`` ở mức module nên cần
 ``psycopg2-binary`` trong môi trường chạy.
@@ -41,6 +42,7 @@ PHASE1_MODULES: tuple[str, ...] = (
     "secret_scan",
     "private_ip",
     "git_guard",
+    "environment",
 )
 PHASE2_PACKAGE = "dwh_warehouse"
 PHASE2_MODULES: tuple[str, ...] = ("embedded_pg", "runner", "migrations", "catalog", "manifest", "hygiene")
@@ -58,6 +60,7 @@ class ReusedModules:
     secret_scan: ModuleType
     private_ip: ModuleType
     git_guard: ModuleType
+    environment: ModuleType
     # --- module Phase 2 ---
     embedded_pg: ModuleType
     runner: ModuleType
@@ -79,6 +82,10 @@ class ReusedModules:
     GitRunner: type
     CHECK_IGNORE: tuple[str, ...]
     update_name_tokens: tuple[str, ...]
+    resolve_layout: Callable[..., Any]
+    run_guard: Callable[..., Any]
+    roots_for: Callable[..., Any]
+    marker_decision: Callable[..., Any]
     # --- Phase 2: hàm/lớp dùng trực tiếp ---
     pgserver_factory: Callable[..., Any]
     EmbeddedPgUnavailable: type
@@ -134,6 +141,10 @@ def load_reused_modules(
         GitRunner=p1["git_guard"].GitRunner,
         CHECK_IGNORE=tuple(p1["git_guard"].CHECK_IGNORE),
         update_name_tokens=tuple(importlib.import_module(f"{PHASE1_PACKAGE}.watermark").UPDATE_NAME_TOKENS),
+        resolve_layout=p1["environment"].resolve_layout,
+        run_guard=p1["environment"].run_guard,
+        roots_for=p1["environment"].roots_for,
+        marker_decision=p1["environment"].marker_decision,
         pgserver_factory=p2["embedded_pg"].pgserver_factory,
         EmbeddedPgUnavailable=p2["embedded_pg"].EmbeddedPgUnavailable,
         check_server_info=p2["embedded_pg"].check_server_info,

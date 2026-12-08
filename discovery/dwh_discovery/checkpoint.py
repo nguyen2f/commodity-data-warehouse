@@ -55,6 +55,7 @@ from .risks import RISK_CODES, count_by_code
 __all__ = [
     "CHECKPOINT_RELPATH",
     "CheckpointNotAllowed",
+    "ENV_LINE_PREFIX",
     "GIT_NOTE",
     "STOP_NOTE",
     "TEMPLATE_RELPATH",
@@ -66,6 +67,7 @@ __all__ = [
 
 CHECKPOINT_RELPATH = f"{OUTPUT_DIR}/checkpoint_report.md"
 TEMPLATE_RELPATH = f"{OUTPUT_DIR}/confirmed_meanings.template.json"
+ENV_LINE_PREFIX = "Môi trường: "
 
 GIT_NOTE = (
     "Discovery_Tool không chạy git add/commit/push. "
@@ -85,9 +87,16 @@ class CheckpointNotAllowed(Exception):
 # ---------------------------------------------------------------------------
 
 
-def doc_paths() -> list[str]:
-    """Đường dẫn 4 Discovery_Docs, tương đối Git_Repo."""
-    return [f"{DOCS_DIR}/{name}" for name in DOC_NAMES]
+def doc_paths(docs_dir: str = DOCS_DIR) -> list[str]:
+    """Đường dẫn 4 Discovery_Docs, tương đối Git_Repo (``docs_dir`` theo Active_Environment)."""
+    return [f"{docs_dir}/{name}" for name in DOC_NAMES]
+
+
+def _in_output(relpath: str, output_dir: str) -> str:
+    """Đổi tiền tố logic ``discovery/output`` sang Discovery_Output_Root của Active_Environment."""
+    if output_dir != OUTPUT_DIR and relpath.startswith(OUTPUT_DIR + "/"):
+        return output_dir + relpath[len(OUTPUT_DIR):]
+    return relpath
 
 
 def should_generate(secret: SecretScanResult, publication: PublicationResult) -> bool:
@@ -261,7 +270,7 @@ def _section_decisions(model: DiscoveryModel) -> str:
     )
 
 
-def _section_needs_confirmation(model: DiscoveryModel) -> str:
+def _section_needs_confirmation(model: DiscoveryModel, output_dir: str = OUTPUT_DIR) -> str:
     items = sorted(model.needs_confirmation, key=lambda i: (i.table, i.column))
     out = ["## 7. Cột CẦN XÁC NHẬN (Needs_Confirmation_Column)\n"]
     if items:
@@ -271,7 +280,10 @@ def _section_needs_confirmation(model: DiscoveryModel) -> str:
     else:
         out.append("Không có cột nào cần Data_Engineer giải nghĩa.\n")
     out.append("Yêu cầu Data_Engineer giải nghĩa các cột trên:\n")
-    out.append(f"1. Sao chép `{TEMPLATE_RELPATH}` thành `{CONFIRMED_MEANINGS_RELPATH}`.")
+    out.append(
+        f"1. Sao chép `{_in_output(TEMPLATE_RELPATH, output_dir)}` thành "
+        f"`{_in_output(CONFIRMED_MEANINGS_RELPATH, output_dir)}`."
+    )
     out.append(
         "2. Với mỗi khóa `<table>.<column>`, điền `meaning` (diễn giải nghiệp vụ) và `is_pii` "
         "(`true` nếu cột chứa dữ liệu cá nhân); điền `confirmed_by`, `confirmed_at` ở cấp file. "
@@ -333,11 +345,14 @@ def _section_checks(secret: SecretScanResult, publication: PublicationResult) ->
     return "\n".join(out)
 
 
-def _section_paths() -> str:
+def _section_paths(docs_dir: str = DOCS_DIR, output_dir: str = OUTPUT_DIR) -> str:
     out = ["## 10. Sản phẩm\n", "Discovery_Docs (Local_Only_Artifact):\n"]
-    out.extend(f"- `{p}`" for p in doc_paths())
+    out.extend(f"- `{p}`" for p in doc_paths(docs_dir))
     out.append("")
-    out.append(f"Checkpoint_Report: `{CHECKPOINT_RELPATH}`. Template giải nghĩa cột: `{TEMPLATE_RELPATH}`.")
+    out.append(
+        f"Checkpoint_Report: `{_in_output(CHECKPOINT_RELPATH, output_dir)}`. "
+        f"Template giải nghĩa cột: `{_in_output(TEMPLATE_RELPATH, output_dir)}`."
+    )
     out.append("")
     out.append(f"{GIT_NOTE}.")
     out.append("")
@@ -354,13 +369,26 @@ def render(
     model: DiscoveryModel,
     secret: SecretScanResult,
     publication: PublicationResult,
+    *,
+    env_label: str | None = None,
+    docs_dir: str = DOCS_DIR,
+    output_dir: str = OUTPUT_DIR,
 ) -> str:
-    """Nội dung Checkpoint_Report (hàm thuần, xác định)."""
+    """Nội dung Checkpoint_Report (hàm thuần, xác định).
+
+    ``env_label`` (Env_Label của Active_Environment) có giá trị → thêm dòng
+    ``Môi trường: <Env_Label>`` ngay sau tiêu đề (Req 9.4); hàng ``Môi trường (ENV_LABEL)`` của
+    Phase 1 giữ nguyên. ``docs_dir``/``output_dir``: thư mục của Active_Environment.
+    """
     snap = model.snapshot
     overall = should_generate(secret, publication) and snap.status == "OK"
     parts = [
         "# Checkpoint_Report – Phase 1 Database Discovery\n",
         "> Local_Only_Artifact: báo cáo chứa kết quả khảo sát nội bộ, không commit lên repo public.\n",
+    ]
+    if env_label:
+        parts.append(f"{ENV_LINE_PREFIX}{env_label}\n")
+    parts += [
         f"Kết luận Phase 1: **{_yes_no(overall)}**, chờ Data_Engineer nghiệm thu.\n",
         _section_connection(model),
         _section_tables(model),
@@ -368,10 +396,10 @@ def render(
         _section_risks_watermarks(model),
         _section_questions(model),
         _section_decisions(model),
-        _section_needs_confirmation(model),
+        _section_needs_confirmation(model, output_dir),
         _section_regeneration(model.regeneration),
         _section_checks(secret, publication),
-        _section_paths(),
+        _section_paths(docs_dir, output_dir),
     ]
     return "\n".join(p.rstrip("\n") + "\n" for p in parts)
 
@@ -384,7 +412,10 @@ def write_and_print(
     *,
     out: Callable[[str], object] = print,
 ) -> Path:
-    """Sinh, ghi ``discovery/output/checkpoint_report.md`` và in ra console.
+    """Sinh, ghi ``discovery/output[.<env>]/checkpoint_report.md`` và in ra console.
+
+    Dòng ``Môi trường: <Env_Label>`` và đường dẫn trong report lấy từ Active_Environment của
+    ``writer``.
 
     Raise ``CheckpointNotAllowed`` (không ghi, không in) khi quét Secret hoặc Publication_Check
     chưa đạt. Trả đường dẫn file đã ghi.
@@ -397,7 +428,12 @@ def write_and_print(
         raise CheckpointNotAllowed(
             "Không sinh Checkpoint_Report: " + ", ".join(failed) + " chưa đạt"
         )
-    text = render(model, secret, publication)
+    text = render(
+        model, secret, publication,
+        env_label=getattr(writer, "env_label", None),
+        docs_dir=getattr(writer, "docs_dir", DOCS_DIR),
+        output_dir=getattr(writer, "output_dir", OUTPUT_DIR),
+    )
     path = writer.write_output(CHECKPOINT_RELPATH, text)
     out(text)
     return path

@@ -531,6 +531,7 @@ def test_run_pipeline_leaves_discovery_and_warehouse_untouched(
         migrations_dir=migrations_dir,
         manifest_path=manifest_path,
         git_runner=git,
+        lookback_days=7,  # repo tạm không có .git/HEAD → không tra Environment_Map_File (dwh-env-config)
     )
 
     persistent_existed = PERSISTENT_DWH_DIR.exists()

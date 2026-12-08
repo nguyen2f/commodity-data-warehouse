@@ -8,7 +8,8 @@
 - ``terminate_tree``: dùng ``psutil`` (hoặc module giả có cùng API) kết thúc tiến trình gốc và mọi
   tiến trình con cháu, bỏ qua tiến trình có tên bắt đầu bằng ``postgres`` để không bao giờ dừng
   Persistent_DWH; ``terminate`` → chờ ``grace_s`` → ``kill`` phần còn sống. Không dùng ``os.kill``.
-- ``child_env``: môi trường con có ``PYTHONIOENCODING=utf-8`` và ``PYTHONDONTWRITEBYTECODE=1``.
+- ``child_env``: môi trường con có ``PYTHONIOENCODING=utf-8``, ``PYTHONDONTWRITEBYTECODE=1`` và (khi
+  được truyền Active_Environment) ``DWH_ENV_EXPECTED=<env>``.
 - ``resolve_uv``: đường dẫn ``uv`` đã phân giải, ``InputError("UV_NOT_FOUND")`` khi không tìm thấy.
 
 Vì sao không dùng ``Popen.communicate(timeout)`` trực tiếp: ``communicate`` chỉ trả về khi pipe output
@@ -34,10 +35,12 @@ from .exit_codes import EXIT_OTHER
 from .masking_ops import mask_output
 from .models import AttemptResult
 from .paths import REPO_ROOT, RUNS_DIR
+from .paths import environment as _env_mod
 
 __all__ = [
     "DEFAULT_DRAIN_S",
     "DEFAULT_GRACE_S",
+    "EXPECTED_ENV_VAR",
     "InputError",
     "child_env",
     "resolve_uv",
@@ -50,6 +53,8 @@ DEFAULT_DRAIN_S = 10.0
 _READ_CHUNK = 65536
 _POSTGRES_PREFIX = "postgres"
 _NOTE_PREFIX = "[dwh_ops]"
+# Expected_Env_Variable (cùng tên với ``environment.EXPECTED_ENV_VAR``).
+EXPECTED_ENV_VAR: str = getattr(_env_mod, "EXPECTED_ENV_VAR", "DWH_ENV_EXPECTED")
 
 
 class InputError(ValueError):
@@ -65,11 +70,21 @@ class InputError(ValueError):
 # ---------------------------------------------------------------------------
 
 
-def child_env(base: Mapping[str, str]) -> dict[str, str]:
-    """Bản sao ``base`` cộng ``PYTHONIOENCODING=utf-8`` và ``PYTHONDONTWRITEBYTECODE=1`` (thuần)."""
+def child_env(base: Mapping[str, str], expected_env: str | None = None) -> dict[str, str]:
+    """Bản sao ``base`` cộng ``PYTHONIOENCODING=utf-8`` và ``PYTHONDONTWRITEBYTECODE=1`` (thuần).
+
+    ``expected_env`` (Active_Environment của Chain_Run) được đặt vào ``DWH_ENV_EXPECTED``
+    (Expected_Env_Variable, dwh-env-config Req 7.4, D-EC-6): Env_Resolver của tiến trình con từ chối
+    ``ENV_EXPECTED_MISMATCH`` khi nhánh đã đổi giữa chừng. ``None`` → giữ nguyên giá trị của ``base``.
+    """
     env = {str(k): str(v) for k, v in base.items()}
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if expected_env is not None:
+        name = str(expected_env).strip()
+        if not name:
+            raise ValueError("EXPECTED_ENV_EMPTY")
+        env[EXPECTED_ENV_VAR] = name
     return env
 
 
@@ -267,8 +282,12 @@ def run_attempt(
     repo_root: Path = REPO_ROOT,
     grace_s: float = DEFAULT_GRACE_S,
     drain_s: float = DEFAULT_DRAIN_S,
+    expected_env: str | None = None,
 ) -> AttemptResult:
     """Chạy ``argv`` một lần trong ``cwd`` với giới hạn ``timeout_s`` giây và ghi Step_Log đã che.
+
+    ``expected_env``: Active_Environment của Chain_Run, đặt vào ``DWH_ENV_EXPECTED`` của tiến trình
+    con qua ``child_env`` (Req 7.4); ``dwh_ops run`` luôn truyền giá trị này cho mọi Step.
 
     ``log_path`` phải nằm trong ``runs_dir`` (mặc định ``ops/local/runs/``), ngược lại ``ValueError``
     trước khi chạy. Hết giờ: kết thúc cây tiến trình (bỏ qua ``postgres``), ``timed_out=True``,
@@ -283,7 +302,7 @@ def run_attempt(
     target_log = _check_log_path(Path(log_path), runs_dir)
     relpath = _log_relpath(target_log, runs_dir, repo_root)
     secret_list = [s for s in secrets if s]
-    child = child_env(os.environ if env is None else env)
+    child = child_env(os.environ if env is None else env, expected_env)
 
     started_at = now().isoformat(timespec="seconds")
     t0 = clock()

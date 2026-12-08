@@ -1,0 +1,15 @@
+{
+  "format": "dwh-environments",
+  "version": 1,
+  "branches": [
+    {"pattern": "dev", "environment": "dev"},
+    {"pattern": "stg", "environment": "stg"},
+    {"pattern": "uat", "environment": "uat"},
+    {"pattern": "feature/*", "environment": "dev"}
+  ],
+  "environments": {
+    "dev": {"lookback_days": 7},
+    "stg": {"lookback_days": 7},
+    "uat": {"lookback_days": 7}
+  }
+}

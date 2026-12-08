@@ -48,6 +48,11 @@ _BASE_IGNORE = [
     "docs/*.md",
     "discovery/output/",
     "warehouse/local/",
+    # Env_Local_Root của stg/uat (dwh-env-config Req 11.1), như `.gitignore` thật.
+    "discovery/output.*/",
+    "warehouse/local.*/",
+    "etl/local.*/",
+    "/docs.*/",
 ]
 GITIGNORE = "\n".join([*_BASE_IGNORE, GITIGNORE_PATTERN, ""])
 # Không có etl/local/ để thử Local_Only_Artifact Phase 3 không bị ignore (trạng thái trước task 16).

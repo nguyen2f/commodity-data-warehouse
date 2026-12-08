@@ -136,6 +136,20 @@ def _under(root: Path, default_path: Path) -> Path:
     return root / default_path.relative_to(_paths.REPO_ROOT)
 
 
+# Giá trị mặc định của ``RepoPaths.for_root(env=...)``: Active_Environment của Git_Repo.
+_ACTIVE_ENV: object = object()
+
+
+def _env_file_for(env: str | None, root: Path) -> Path:
+    """Env_Secret_File dưới ``root`` theo ``environment.select_secret``; thiếu → ``.env`` (DEV)."""
+    if env is None:
+        return root / ".env"
+    choice = _paths.environment.select_secret(env, lambda p: p.is_file(), root)
+    if choice.path is not None:
+        return choice.path
+    return root / (".env" if env == "dev" else choice.expected_name)
+
+
 @dataclass(frozen=True)
 class RepoPaths:
     """Các đường dẫn của ``paths.py`` tính lại từ ``root``."""
@@ -155,22 +169,30 @@ class RepoPaths:
     env_file: Path
 
     @classmethod
-    def for_root(cls, root: Path) -> "RepoPaths":
+    def for_root(cls, root: Path, env: str | None | object = _ACTIVE_ENV) -> "RepoPaths":
+        """Đường dẫn dưới ``root``; Env_Local_Root qua ``environment.roots_for(env, root)``.
+
+        ``env`` mặc định là Active_Environment của Git_Repo (``paths.ENV_RESOLUTION``); ``None`` →
+        Unresolved_Layout. Committable inputs tính theo vị trí tương đối cố định.
+        """
         r = Path(root)
+        env_name = _paths.ENV_RESOLUTION.environment if env is _ACTIVE_ENV else env
+        roots = _paths.environment.roots_for(env_name, r)
+        local = roots.warehouse_local
         return cls(
             root=r,
             migrations_dir=_under(r, _paths.MIGRATIONS_DIR),
             manifest=_under(r, _paths.MANIFEST_PATH),
             compose=_under(r, _paths.COMPOSE_PATH),
-            local_dir=_under(r, _paths.LOCAL_WORK_DIR),
-            pg_root=_under(r, _paths.LOCAL_PG_ROOT),
-            source_mapping=_under(r, _paths.SOURCE_MAPPING_PATH),
-            snapshot=_under(r, _paths.SNAPSHOT_PATH),
-            confirmed_meanings=_under(r, _paths.CONFIRMED_MEANINGS_PATH),
-            design_doc=_under(r, _paths.DESIGN_DOC_PATH),
+            local_dir=local,
+            pg_root=local / _paths.LOCAL_PG_ROOT.name,
+            source_mapping=local / _paths.SOURCE_MAPPING_PATH.name,
+            snapshot=roots.discovery_output / _paths.SNAPSHOT_PATH.name,
+            confirmed_meanings=roots.discovery_output / _paths.CONFIRMED_MEANINGS_PATH.name,
+            design_doc=roots.docs / _paths.DESIGN_DOC_PATH.name,
             gitignore=r / ".gitignore",
             env_example=r / ".env.example",
-            env_file=r / ".env",
+            env_file=_env_file_for(env_name, r),
         )
 
     def rel(self, path: Path) -> str:

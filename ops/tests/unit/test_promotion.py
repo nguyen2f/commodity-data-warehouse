@@ -244,6 +244,7 @@ def _deps(tmp_path: Path, *, hygiene=None, marker=None) -> pm.PromotionDeps:
         checklist_path=Path(PROMOTION_CHECKLIST_PATH),
         thresholds_path=tmp_path / "missing_thresholds.json",
         output_path=local / "promotion_check.json",
+        environment_check=lambda: pm.PromotionCheck("PC_ENVIRONMENT", "PASS", "ok"),
         current_fingerprint=lambda: FP,
         migration_check=lambda: pm.PromotionCheck("PC_MIGRATIONS", "PASS", "ok"),
         hygiene_runners=hygiene if hygiene is not None else _clean_hygiene(),

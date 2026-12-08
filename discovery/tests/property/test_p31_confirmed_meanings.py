@@ -92,12 +92,20 @@ def _env_text() -> str:
         "CCP_DB_USER=u",
         f"CCP_DB_PASSWORD={PASSWORD}",
         f"SOURCE_SCHEMA={SCHEMA}",
-        "ENV_LABEL=TEST",
+        "ENV_LABEL=DEV",  # Env_Guard: dev chỉ chấp nhận ENV_LABEL vắng hoặc DEV
         "",
     ])
 
 
+ENV_MAP_FILE = Path(__file__).resolve().parents[3] / "config" / "environments.json"
+
+
 def _prepare_root(root: Path, snapshot_text: str, run_meta_text: str) -> None:
+    # Env_Guard: nhánh feature/* ánh xạ dev (Legacy_Layout), map bản sao của repo thật.
+    (root / ".git").mkdir(parents=True, exist_ok=True)
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/feature/test\n", encoding="utf-8")
+    (root / "config").mkdir(parents=True, exist_ok=True)
+    (root / "config" / "environments.json").write_bytes(ENV_MAP_FILE.read_bytes())
     (root / "docs").mkdir(parents=True, exist_ok=True)
     (root / "docs" / ".gitkeep").write_text("", encoding="utf-8")
     out_dir = root.joinpath(*SNAPSHOT_REL).parent

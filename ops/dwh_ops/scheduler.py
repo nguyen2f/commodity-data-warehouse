@@ -17,25 +17,45 @@ from datetime import date
 from pathlib import Path
 
 from .job_def import ALLOWED_WITH, PYTHON_LAUNCH, UV_PREFIX
-from .paths import REGISTER_SCRIPT_NAME, SCHEDULER_XML_NAME
+from .paths import ENV_RESOLUTION, REGISTER_SCRIPT_NAME, SCHEDULER_XML_NAME
+from .paths import environment as _env_mod
 
 __all__ = [
     "DEFAULT_TIME",
     "EXECUTION_TIME_LIMIT",
+    "EXPECT_ENV_OPTION",
     "TASK_FOLDER",
     "TASK_NAME",
+    "TASK_NAME_PREFIX",
     "TASK_NS",
     "list2cmdline",
     "parse_hhmm",
     "render_register_script",
     "render_task_xml",
     "task_arguments",
+    "task_name",
     "write_scheduler_files",
 ]
 
 TASK_NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
 TASK_SCHEMA_VERSION = "1.2"
-TASK_NAME = "DWH Daily Chain"
+TASK_NAME_PREFIX = "DWH Daily Chain"
+EXPECT_ENV_OPTION = "--expect-env"
+_VALID_ENVS: tuple[str, ...] = tuple(getattr(_env_mod, "VALID_ENVS", ("dev", "stg", "uat")))
+
+
+def task_name(label: str) -> str:
+    """Tên tác vụ ``DWH Daily Chain <Env_Label>`` (thuần, dwh-env-config Req 10.1, PA-EC-13).
+
+    ``label`` phải là Env_Label (``DEV``, ``STG``, ``UAT``); ngược lại ``ValueError("ENV_LABEL_INVALID")``.
+    """
+    if not isinstance(label, str) or label.lower() not in _VALID_ENVS or label != label.upper():
+        raise ValueError("ENV_LABEL_INVALID")
+    return f"{TASK_NAME_PREFIX} {label}"
+
+
+# Tên tác vụ của Active_Environment lúc import; Unresolved → chỉ tiền tố (CLI từ chối trước khi dùng).
+TASK_NAME = task_name(ENV_RESOLUTION.label) if ENV_RESOLUTION.label else TASK_NAME_PREFIX
 _BS = "\\"
 # Thư mục tác vụ trong Task Scheduler Library (dạng ``<BS>CommodityDWH<BS>``); ghép bằng biến để mã nguồn
 # không chứa chuỗi giống tiền tố UNC.
@@ -110,19 +130,32 @@ def _check_job_name(job_name: str) -> str:
     return job_name
 
 
-def task_arguments(job_name: str, uv_path: str) -> list[str]:
-    """Đối số cho ``uv`` trong hành động ``Exec`` (thuần, Req 8.2).
+def _check_expect_env(expect_env: str | None) -> str | None:
+    if expect_env is None:
+        return None
+    if not isinstance(expect_env, str) or expect_env not in _VALID_ENVS:
+        raise ValueError("EXPECT_ENV_INVALID")
+    return expect_env
+
+
+def task_arguments(job_name: str, uv_path: str, expect_env: str | None = None) -> list[str]:
+    """Đối số cho ``uv`` trong hành động ``Exec`` (thuần, Req 8.2; dwh-env-config Req 10.2).
 
     ``run --no-project --python 3.12 --with <gói ghim>... python -B -m dwh_ops run --job <job>
-    --uv <uv_path> --trigger scheduler``. Token ``uv`` đầu của tiền tố không nằm trong danh sách vì
-    ``Command`` của hành động đã là đường dẫn tuyệt đối của ``uv``.
+    [--expect-env <env>] --uv <uv_path> --trigger scheduler``. Token ``uv`` đầu của tiền tố không nằm
+    trong danh sách vì ``Command`` của hành động đã là đường dẫn tuyệt đối của ``uv``. ``expect_env``
+    (Active_Environment, một trong ``dev``/``stg``/``uat``) buộc tác vụ vào đúng một môi trường.
     """
     _check_job_name(job_name)
     _check_text(uv_path, "UV_PATH")
+    env = _check_expect_env(expect_env)
     args: list[str] = list(UV_PREFIX[1:])
     for pkg in sorted(ALLOWED_WITH):
         args += ["--with", pkg]
-    args += [*PYTHON_LAUNCH, "dwh_ops", "run", "--job", job_name, "--uv", uv_path, "--trigger", "scheduler"]
+    args += [*PYTHON_LAUNCH, "dwh_ops", "run", "--job", job_name]
+    if env is not None:
+        args += [EXPECT_ENV_OPTION, env]
+    args += ["--uv", uv_path, "--trigger", "scheduler"]
     return args
 
 
@@ -143,8 +176,11 @@ def render_task_xml(
     start_date: date,
     job_name: str,
     description: str,
+    expect_env: str | None = None,
 ) -> str:
-    """Văn bản Scheduler_Definition (thuần, Req 8.2, 8.3).
+    """Văn bản Scheduler_Definition (thuần, Req 8.2, 8.3; dwh-env-config Req 10.2).
+
+    ``expect_env`` được truyền vào ``task_arguments`` (``--expect-env <env>``).
 
     Dựng bằng ElementTree nên mọi giá trị được escape đúng XML. Có ``CalendarTrigger`` hằng ngày tại
     ``hhmm`` bắt đầu từ ``start_date``, ``Principal`` ``InteractiveToken``/``LeastPrivilege`` không có
@@ -155,6 +191,7 @@ def render_task_xml(
     _check_text(uv_path, "UV_PATH")
     _check_text(ops_dir, "OPS_DIR")
     _check_job_name(job_name)
+    _check_expect_env(expect_env)
     if not isinstance(description, str) or _XML_INVALID_RE.search(description) is not None:
         raise ValueError("DESCRIPTION_INVALID_CHAR")
     if not isinstance(start_date, date):
@@ -200,7 +237,7 @@ def render_task_xml(
     actions = _sub(task, "Actions", Context="Author")
     exe = _sub(actions, "Exec")
     _sub(exe, "Command", uv_path)
-    _sub(exe, "Arguments", list2cmdline(task_arguments(job_name, uv_path)))
+    _sub(exe, "Arguments", list2cmdline(task_arguments(job_name, uv_path, expect_env)))
     _sub(exe, "WorkingDirectory", ops_dir)
 
     ET.indent(task, space="  ")

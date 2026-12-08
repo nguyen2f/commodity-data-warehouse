@@ -1,7 +1,14 @@
 """CLI của Ops_Tool (``python -B -m dwh_ops <lệnh>``; design mục 18).
 
-Lệnh: ``plan``, ``run``, ``dwh-ensure``, ``reconcile-source``, ``health``, ``scheduler``, ``test-all``,
-``promotion-check``, ``guide``, ``hygiene``, ``report``, ``checkpoint``.
+Lệnh: ``env``, ``plan``, ``run``, ``dwh-ensure``, ``reconcile-source``, ``health``, ``scheduler``,
+``test-all``, ``promotion-check``, ``guide``, ``hygiene``, ``report``, ``checkpoint``.
+
+Env_Guard (dwh-env-config Req 7): mọi lệnh trừ ``env`` chạy Env_Guard trước khi đọc đầu vào, mở kết nối
+hay ghi file. ``run --expect-env <tên>`` khác Active_Environment → ``ENV_REFUSED ENV_EXPECTED_MISMATCH``,
+mã 3, không chạy Step nào và không ghi file nào. Guard từ chối → một dòng ``ENV_REFUSED <mã>``, mã 3.
+Đạt → dòng đầu ``ENVIRONMENT <Env_Label> (branch <nhánh>)``. Lệnh ``env`` chỉ đọc: in Active_Environment,
+Current_Branch, tên Env_Secret_File, mỗi Env_Local_Root (đường dẫn tương đối) và trạng thái Env_Marker;
+không ghi file, không kết nối. ``run`` đặt ``DWH_ENV_EXPECTED=<env>`` cho mọi tiến trình Step.
 
 Luồng ``run`` (Req 2.6, 1.3, 7, 5, 3, 6):
 
@@ -52,10 +59,12 @@ from .exit_codes import (
 )
 from .masking_ops import mask_output, secrets_from_env
 from .models import ChainResult, HygieneResult, LockInfo
+from .paths import environment as _env_mod
 from .paths import (
     ANALYTICS_LOCAL_DIR,
     CHECKPOINT_P5_PATH,
     ENV_PATH,
+    ENV_RESOLUTION,
     HEALTH_PATH,
     HISTORY_PATH,
     JOBS_DIR,
@@ -162,7 +171,19 @@ class Deps:
     hygiene_runner: Callable[[bool], HygieneResult] | None = None
     git_runner: Callable[[], Any] | None = None
     dwh_state: Callable[[], str] | None = None
+    env_resolution: Any | None = None
+    env_guard: Callable[[Any, Sequence[Path], Sequence[Path]], Any] | None = None
     _secrets: tuple[str, ...] | None = field(default=None, init=False, repr=False)
+
+    def resolution(self) -> Any:
+        """Env_Resolution (mặc định ``paths.ENV_RESOLUTION``, tính lúc import với ``os.environ``)."""
+        return self.env_resolution if self.env_resolution is not None else ENV_RESOLUTION
+
+    def guard(self, resolution: Any, roots_to_write: Sequence[Path], roots_to_read: Sequence[Path]) -> Any:
+        """Env_Guard (mặc định ``environment.run_guard``; Env_Secret_File chỉ đọc trong bộ nhớ)."""
+        if self.env_guard is not None:
+            return self.env_guard(resolution, tuple(roots_to_write), tuple(roots_to_read))
+        return _env_mod.run_guard(resolution, tuple(roots_to_write), tuple(roots_to_read))
 
     def r(self) -> Any:
         if self.reused_ns is None:
@@ -376,12 +397,29 @@ def _report_inputs(deps: Deps, record: Mapping[str, Any], job: Any | None) -> tu
     return recon, health
 
 
+ENV_LINE_PREFIX = "Môi trường:"
+
+
+def _with_env_line(text: str, resolution: Any) -> str:
+    """Chèn dòng ``Môi trường: <Env_Label>`` ngay sau tiêu đề đầu của báo cáo Markdown (Req 9.3).
+
+    Báo cáo đã có dòng ``Môi trường:`` thì giữ nguyên (không lặp).
+    """
+    label = getattr(resolution, "label", None)
+    if not label or any(line.startswith(ENV_LINE_PREFIX) for line in text.split("\n")):
+        return text
+    lines = text.split("\n")
+    at = 1 if lines and lines[0].startswith("#") else 0
+    lines[at:at] = ["", f"{ENV_LINE_PREFIX} {label}"] if at else [f"{ENV_LINE_PREFIX} {label}", ""]
+    return "\n".join(lines)
+
+
 def _write_ops_report(deps: Deps, record: Mapping[str, Any], job: Any | None, say: Callable[[str], None]) -> None:
     from .ops_report import render_ops_report
 
     recon, health = _report_inputs(deps, record, job)
     text = render_ops_report(record, recon, health, secrets=deps.secrets())
-    _write_text(deps.ops_report_path, text)
+    _write_text(deps.ops_report_path, _with_env_line(text, deps.resolution()))
     say(f"ops_report: {_rel(deps.ops_report_path, deps.repo_root)}")
 
 
@@ -474,12 +512,14 @@ def _cmd_run(deps: Deps, args: argparse.Namespace, out: _Output) -> int:
     runner = deps.runner_fn()
     repo_root = Path(deps.repo_root)
     runs_dir = Path(deps.runs_dir)
+    # Env_Guard đã đạt trong main nên Active_Environment có giá trị (Req 7.4).
+    expected_env = deps.resolution().environment
 
     def attempt(step: Any, attempt_no: int) -> Any:
         argv = resolve_command(step, uv_path)
         log_path = runs_dir / run_id / f"{step.id}.attempt{attempt_no}.log"
         return runner(argv, repo_root / step.cwd, step.timeout_s, log_path, secrets,
-                      runs_dir=runs_dir, repo_root=repo_root)
+                      runs_dir=runs_dir, repo_root=repo_root, expected_env=expected_env)
 
     from .executor import execute_chain
 
@@ -565,13 +605,16 @@ def _cmd_scheduler(deps: Deps, args: argparse.Namespace, say: Callable[[str], No
     from .process_runner import InputError, resolve_uv
     from .scheduler import (
         TASK_FOLDER,
-        TASK_NAME,
         parse_hhmm,
         render_register_script,
         render_task_xml,
+        task_name,
         write_scheduler_files,
     )
 
+    # Env_Guard đã đạt trong main: Active_Environment và Env_Label có giá trị (Req 10.1, 10.2).
+    res = deps.resolution()
+    env_name, label = res.environment, res.label
     try:
         hhmm = parse_hhmm(args.time)
     except ValueError:
@@ -594,13 +637,16 @@ def _cmd_scheduler(deps: Deps, args: argparse.Namespace, say: Callable[[str], No
             hhmm=hhmm,
             start_date=deps.today(),
             job_name=job.name,
-            description=f"DWH Phase 5: chạy chuỗi {job.name} hằng ngày (dwh_ops run).",
+            description=f"DWH Phase 5 ({label}): chạy chuỗi {job.name} hằng ngày (dwh_ops run --expect-env {env_name}).",
+            expect_env=env_name,
         )
-        script_text = render_register_script(SCHEDULER_XML_NAME, TASK_NAME, TASK_FOLDER)
+        name = task_name(label)
+        script_text = render_register_script(SCHEDULER_XML_NAME, name, TASK_FOLDER)
     except ValueError as exc:
         say(f"scheduler: {exc}")
         return EXIT_INPUT
     xml_path, script_path = write_scheduler_files(xml_text, script_text, Path(deps.scheduler_dir))
+    say(f"scheduler: tác vụ '{name}' (--expect-env {env_name})")
     say(f"scheduler: Scheduler_Definition {_rel(xml_path, deps.repo_root)} (hằng ngày {args.time})")
     say(f"scheduler: Registration_Helper {_rel(script_path, deps.repo_root)}")
     say("scheduler: chưa đăng ký. Data_Engineer tự chạy Registration_Helper với -Register khi sẵn sàng.")
@@ -784,10 +830,107 @@ def _cmd_checkpoint(deps: Deps, args: argparse.Namespace, say: Callable[[str], N
         committable_files=files,
         secrets=tuple(deps.secrets()),
     )
-    _write_text(deps.checkpoint_path, build_checkpoint_p5(inputs))
+    _write_text(deps.checkpoint_path, _with_env_line(build_checkpoint_p5(inputs), deps.resolution()))
     code = checkpoint_exit_code(inputs)
     say(f"checkpoint: {_rel(deps.checkpoint_path, root)} (exit {code})")
     return code
+
+
+# ---------------------------------------------------------------------------
+# Env_Guard và lệnh env (dwh-env-config Req 7)
+# ---------------------------------------------------------------------------
+
+# Env_Local_Root của phase khác mà Ops_Tool chỉ đọc, cộng Persistent_DWH_Dir (chỉ kiểm marker env khác;
+# ETL_Tool ghi Env_Marker của Persistent_DWH_Dir khi khởi chạy).
+_READ_ROOT_NAMES = ("discovery_output", "warehouse_local", "etl_local", "analytics_local")
+# Lệnh không ghi file nào (Dry_Run): Env_Guard chỉ kiểm, không ghi Env_Marker.
+_NO_WRITE_COMMANDS = ("plan",)
+
+
+def _read_roots(roots: Any) -> tuple[Path, ...]:
+    return (*(Path(getattr(roots, n)) for n in _READ_ROOT_NAMES), Path(roots.persistent_dwh))
+
+
+def _write_roots(command: str, args: argparse.Namespace, roots: Any) -> tuple[Path, ...]:
+    if command in _NO_WRITE_COMMANDS or (command == "run" and getattr(args, "dry_run", False)):
+        return ()
+    if command == "guide":
+        return (Path(roots.ops_local), Path(roots.docs))
+    return (Path(roots.ops_local),)
+
+
+def _env_gate(deps: Deps, args: argparse.Namespace, say: Callable[[str], None]) -> int | None:
+    """Env_Guard đầu mọi lệnh (trừ ``env``); trả mã thoát khi từ chối, ``None`` khi đạt (Req 7.1–7.3, 7.5).
+
+    ``--expect-env`` được so trước mọi kiểm tra ghi file: lệch → ``ENV_EXPECTED_MISMATCH``, mã 3,
+    không ghi Env_Marker, Run_History hay ``run.log`` và không chạy Step nào.
+    """
+    res = deps.resolution()
+    command = args.command
+    expect = getattr(args, "expect_env", None)
+    if expect is not None and res.error is None:
+        wanted = str(expect).strip()
+        if wanted != res.environment:
+            known = tuple(_env_mod.VALID_ENVS) + tuple(getattr(_env_mod, "UNSUPPORTED_ENVS", ()))
+            shown = wanted if wanted in known else "?"
+            say(_env_mod.refused_line(_env_mod.ENV_EXPECTED_MISMATCH,
+                                      f"--expect-env={shown} active={res.environment}"))
+            return EXIT_GUARD
+    guard = None
+    if res.error is None:
+        guard = deps.guard(res, _write_roots(command, args, res.roots), _read_roots(res.roots))
+    code = _env_mod.emit_guard(res, guard, out=say)
+    return EXIT_GUARD if code else None
+
+
+def _marker_state(root: Path, res: Any, legacy_docs: Path, legacy_roots: set[Path]) -> str:
+    """Trạng thái Env_Marker của một root (chỉ đọc, không ghi)."""
+    root = Path(root)
+    if root == legacy_docs:
+        return "NOT_USED (docs/ có file được track, không ghi Env_Marker)"
+    try:
+        state = _env_mod.read_root_state(root)
+    except OSError as exc:
+        return f"UNREADABLE {type(exc).__name__}"
+    if not state.exists:
+        return "ABSENT (ghi Env_Marker khi ghi lần đầu)"
+    if res.environment is None:
+        if state.marker is None:
+            return "NO_MARKER"
+        owner = _env_mod.parse_marker(state.marker.content) if state.marker.is_regular_file else None
+        return f"MARKER {owner}" if owner else "MARKER_INVALID"
+    action = _env_mod.marker_decision(state, res.environment, root in legacy_roots)
+    if action.kind == _env_mod.MARKER_OK:
+        return f"OK {res.environment}"
+    if action.kind == _env_mod.MARKER_WRITE:
+        return "EMPTY (ghi Env_Marker khi ghi lần đầu)"
+    if action.kind == _env_mod.MARKER_ADOPT:
+        return "NO_MARKER (Legacy_Layout dev, nhận nuôi khi ghi lần đầu)"
+    return f"{action.code} {action.detail}".strip()
+
+
+def _cmd_env(deps: Deps, say: Callable[[str], None]) -> int:
+    """Lệnh chỉ đọc ``env`` (Req 7.6, PA-EC-16): không ghi file, không kết nối database."""
+    res = deps.resolution()
+    guard = None
+    if res.error is None:
+        # Không root nào cần ghi → run_guard chỉ kiểm (marker root, ENV_LABEL, nguồn DEV), không ghi gì.
+        guard = deps.guard(res, (), (*(Path(p) for _, p in res.roots.items()), Path(res.roots.persistent_dwh)))
+    code = _env_mod.emit_guard(res, guard, out=say)
+    root = Path(deps.repo_root)
+    say(f"env: environment {res.environment or '-'}")
+    say(f"env: label {res.label or '-'}")
+    say(f"env: branch {res.branch or '-'}")
+    if res.environment is not None:
+        secret = res.secret_file.name if res.secret_file is not None else "(không có)"
+        say(f"env: secret_file {secret}")
+    legacy = _env_mod.roots_for("dev", res.roots.docs.parent)
+    legacy_roots = {Path(p) for _, p in legacy.items()} | {Path(legacy.persistent_dwh)}
+    entries = [*res.roots.items(), ("persistent_dwh", res.roots.persistent_dwh)]
+    for name, path in entries:
+        state = _marker_state(Path(path), res, Path(legacy.docs), legacy_roots)
+        say(f"env: root {name} {_rel(Path(path), root)} marker {state}")
+    return EXIT_GUARD if code else EXIT_OK
 
 
 # ---------------------------------------------------------------------------
@@ -802,6 +945,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True, metavar="<lệnh>")
 
+    sub.add_parser("env", help="In môi trường theo nhánh, Env_Secret_File và Env_Local_Root (chỉ đọc)")
+
     p = sub.add_parser("plan", help="Kiểm Job_Definition và in kế hoạch chạy (Dry_Run)")
     p.add_argument("--job", default=DEFAULT_JOB, help="tên Job_Definition trong ops/jobs/ (mặc định daily_chain)")
     p.add_argument("--uv", default=None, help="đường dẫn uv để hiển thị trong kế hoạch")
@@ -811,6 +956,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="chỉ in kế hoạch, không chạy Step")
     p.add_argument("--uv", default=None, help="đường dẫn uv khi không có trong PATH")
     p.add_argument("--trigger", choices=TRIGGERS, default="manual", help="nguồn kích hoạt ghi vào Run_History")
+    p.add_argument("--expect-env", default=None, metavar="<tên>",
+                   help="môi trường mong đợi (dev/stg/uat); khác môi trường của nhánh → mã 3, không chạy Step")
 
     sub.add_parser("dwh-ensure", help="Khởi chạy hoặc dùng lại Persistent_DWH")
     sub.add_parser("reconcile-source", help="Đối soát CCP_DB DEV (read-only) với DWH")
@@ -859,6 +1006,11 @@ def main(argv: Sequence[str] | None = None, *, deps: Deps | None = None,
     output = _Output(out or _console, d.secrets)
     command = args.command
     try:
+        if command == "env":
+            return _cmd_env(d, output)
+        refused = _env_gate(d, args, output)
+        if refused is not None:
+            return refused
         if command == "plan":
             return _cmd_plan(d, args, output, refuse=False)
         if command == "run":

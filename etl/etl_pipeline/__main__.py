@@ -3,7 +3,8 @@
 Lệnh:
 
 - ``run [--lookback-days N]``: chạy ETL tăng dần theo watermark (``run_pipeline()``). Bảng có
-  Capture_Policy bật được đọc bằng ``CAPTURE``; N (0..90, mặc định 7) là Lookback_Window theo
+  Capture_Policy bật được đọc bằng ``CAPTURE``; N (0..90; thiếu cờ → ``lookback_days`` của
+  Active_Environment trong Environment_Map_File, dwh-env-config Req 8.1) là Lookback_Window theo
   Fact_Grain_Date. N sai → argparse từ chối, exit code 2, không mở kết nối.
 - ``backfill --start-date YYYY-MM-DD --end-date YYYY-MM-DD``: nạp lại theo khoảng ngày; không lùi
   watermark. ``start_date > end_date`` → Job_Run ``FAILED`` trước khi mở kết nối (Req 6.4).
@@ -20,9 +21,14 @@ Lệnh:
 gắn ``MaskingFilter`` của Phase 1 với mật khẩu CCP_DB/DWH_Target và host của hai phía. Output không
 in giá trị nào của Env_File.
 
+Mọi lệnh chạy Env_Guard (dwh-env-config) ngay sau khi parse tham số, trước khi đọc input, mở kết nối
+hay ghi file: từ chối → một dòng ``ENV_REFUSED <mã>`` và exit 3; đạt → dòng đầu tiên
+``ENVIRONMENT <Env_Label> (branch <nhánh>)``.
+
 Exit code (cùng quy ước với Discovery_Tool Phase 1): 0 thành công; 1 lỗi khác (gồm lỗi khi nạp một
 bảng); 2 cấu hình/đầu vào (tham số, ``CCP_DB_*``/``DWH_DB_*``, Extract_Plan, khoảng ngày); 3 guard
-(SQL guard, Git guard, đích trùng CCP_DB hoặc không loopback, yêu cầu đọc PII_Column); 4 vệ sinh
+(Env_Guard, Env_Marker của Persistent_DWH_Dir khi ``dwh-start``, SQL guard, Git guard, đích trùng
+CCP_DB hoặc không loopback, yêu cầu đọc PII_Column); 4 vệ sinh
 công bố chưa đạt; 5 Checkpoint không idempotent; 6 CCP_DB không kết nối được hoặc không xác nhận
 read-only; 7 DWH_Target không dùng được (khởi chạy, phiên bản, Migration_Set, Schema_Manifest, dừng).
 """
@@ -32,6 +38,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import logging
+import os
 import sys
 from collections.abc import Callable, Sequence
 from datetime import date, datetime, timezone
@@ -39,9 +46,10 @@ from pathlib import Path
 from typing import Any
 
 from . import dwh_target as _dwh_target
-from .capture import DEFAULT_LOOKBACK_DAYS, MAX_LOOKBACK_DAYS, validate_lookback_days
+from .capture import MAX_LOOKBACK_DAYS, validate_lookback_days
 from .config_etl import DwhConfigError
 from .paths import REPO_ROOT, SNAPSHOT_PATH
+from .paths import environment as _environment
 from .pipeline import (
     FAILURE_GUARD,
     FAILURE_INPUT,
@@ -132,11 +140,12 @@ def build_parser() -> argparse.ArgumentParser:
     rn.add_argument(
         "--lookback-days",
         type=_lookback_days,
-        default=DEFAULT_LOOKBACK_DAYS,
+        default=None,
         metavar="N",
         help=(
             f"Lookback_Window: số ngày đọc lại theo Fact_Grain_Date ở chế độ CAPTURE "
-            f"(0..{MAX_LOOKBACK_DAYS}, mặc định {DEFAULT_LOOKBACK_DAYS}; 0 tắt)"
+            f"(0..{MAX_LOOKBACK_DAYS}; mặc định lookback_days của môi trường trong "
+            f"config/environments.json; 0 tắt)"
         ),
     )
     bf = sub.add_parser("backfill", help="nạp lại theo khoảng ngày [start, end]; không lùi watermark")
@@ -324,6 +333,9 @@ def _cmd_dwh(args: argparse.Namespace, deps: Deps, out: Out) -> int:
         out(f"DWH_Target bị từ chối: {exc.reason}")
         return EXIT_GUARD
     except _dwh_target.DwhTargetError as exc:
+        if str(exc.cause).startswith("ENV_"):  # Env_Marker của Persistent_DWH_Dir (Req 5.6)
+            out(_environment.refused_line(exc.cause, exc.detail or ""))
+            return EXIT_GUARD
         out(f"DWH_Target không dùng được: {exc}")
         return EXIT_TARGET
 
@@ -366,6 +378,58 @@ def _cmd_hygiene(args: argparse.Namespace, deps: Deps, out: Out) -> int:
         out(f"{f.severity} {loc} {f.kind}")
     out("HYGIENE PASSED" if result.passed else "HYGIENE FAILED")
     return EXIT_OK if result.passed else EXIT_HYGIENE
+
+
+# ---------------------------------------------------------------------------
+# Env_Guard (dwh-env-config, Req 5, 7.1–7.3)
+# ---------------------------------------------------------------------------
+
+# Lệnh ghi vào Local_Work_Dir Phase 3 (run.log, Extract_Plan, Checkpoint_Report_P3).
+_WRITES_ETL_LOCAL = frozenset({"run", "backfill", "checkpoint"})
+# Lệnh có thể khởi chạy Embedded_PG bền (tạo Persistent_DWH_Dir trong Warehouse_Local_Root).
+_MAY_START_DWH = frozenset({"run", "backfill", "checkpoint", "dwh-start"})
+# Lệnh chạm Persistent_DWH_Dir (kiểm Env_Marker chỉ đọc ở đây; dwh_target kiểm lại trước khi khởi chạy).
+_USES_DWH = _MAY_START_DWH | {"dwh-status", "dwh-stop"}
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _env_guard(command: str, deps: Deps, out: Out) -> int:
+    """Env_Guard trước khi đọc input, mở kết nối hay ghi file; trả 0 hoặc Guard_Exit_Code.
+
+    Env_Resolution tính cho ``deps.repo_root`` (``DWH_ENV_EXPECTED`` đọc từ ``deps.environ``).
+    ``deps.env_path`` phải là Env_Secret_File đã chọn (khác → ``ENV_FILE_OVERRIDE_MISMATCH``).
+    Root cần ghi: Local_Work_Dir (``run``/``backfill``/``checkpoint``) và Warehouse_Local_Root
+    (lệnh có thể khởi chạy Embedded_PG bền). Root chỉ đọc: Discovery_Output_Root và
+    Persistent_DWH_Dir. Đạt → dòng ``ENVIRONMENT <Env_Label> (branch <nhánh>)`` đầu output.
+    """
+    resolution = _environment.resolve_layout(Path(deps.repo_root), deps.environ)
+    if resolution.error is None:
+        expected = resolution.secret_file or (Path(deps.repo_root) / _environment.LEGACY_ENV_FILE)
+        if not _same_file(Path(deps.env_path), expected):
+            out(
+                _environment.refused_line(
+                    _environment.ENV_FILE_OVERRIDE_MISMATCH,
+                    f"file={_environment.secret_file_name(resolution.environment)}",
+                )
+            )
+            return EXIT_GUARD
+    roots = resolution.roots
+    to_write: list[Path] = []
+    to_read: list[Path] = [roots.discovery_output]
+    if command in _WRITES_ETL_LOCAL:
+        to_write.append(Path(deps.local_dir))
+    if command in _MAY_START_DWH:
+        to_write.append(roots.warehouse_local)
+    if command in _USES_DWH:
+        to_read.append(roots.persistent_dwh)
+    guard = None
+    if resolution.error is None:
+        guard = _environment.run_guard(resolution, to_write, to_read)
+    code = _environment.emit_guard(resolution, guard, out)
+    return EXIT_GUARD if code else EXIT_OK
 
 
 def _now_text() -> str:
@@ -441,6 +505,9 @@ def main(argv: Sequence[str] | None = None, *, deps: Deps | None = None, out: Ou
     printer: Out = out or print
     d = deps if deps is not None else default_deps()
     try:
+        guarded = _env_guard(args.command, d, printer)
+        if guarded != EXIT_OK:
+            return guarded
         return _COMMANDS[args.command](args, d, printer)
     except Exception as exc:  # noqa: BLE001 - không để traceback lộ giá trị
         printer(f"Lỗi không mong đợi ({type(exc).__name__})")

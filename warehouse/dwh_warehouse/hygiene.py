@@ -55,14 +55,13 @@ from dwh_warehouse.paths import (
     CHECKPOINT_REPORT_PATH,
     COMPOSE_PATH,
     DESIGN_DOC_PATH,
-    DISCOVERY_OUTPUT_DIR,
-    DOCS_DIR,
-    LOCAL_WORK_DIR,
+    ENV_RESOLUTION,
     MIGRATIONS_DIR,
     REPO_ROOT,
     SOURCE_MAPPING_PATH,
     VERIFICATION_REPORT_PATH,
     WAREHOUSE_DIR,
+    environment,
 )
 from dwh_warehouse.sql_lexer import SqlLexError, string_literals
 
@@ -114,17 +113,36 @@ def _rel(path: Path) -> str:
 COMPOSE_RELPATH = _rel(COMPOSE_PATH)
 DESIGN_DOC_RELPATH = _rel(DESIGN_DOC_PATH)
 _WAREHOUSE_PREFIX = _rel(WAREHOUSE_DIR) + "/"
-_LOCAL_WORK_PREFIX = _rel(LOCAL_WORK_DIR) + "/"
 _MIGRATIONS_RELDIR = _rel(MIGRATIONS_DIR)
-_DOCS_RELDIR = _rel(DOCS_DIR)
-_DISCOVERY_OUTPUT_PREFIX = _rel(DISCOVERY_OUTPUT_DIR) + "/"
 
-# H4: các Local_Only_Artifact bắt buộc bị ignore (Req 22.6). Đường dẫn chưa tồn tại vẫn kiểm được.
-REQUIRED_IGNORED: tuple[str, ...] = (
-    DESIGN_DOC_RELPATH,
-    _rel(SOURCE_MAPPING_PATH),
-    _rel(VERIFICATION_REPORT_PATH),
-    _rel(CHECKPOINT_REPORT_PATH),
+# Env_Local_Root của cả ba môi trường (dev, stg, uat), không phụ thuộc Current_Branch (dwh-env-config
+# Req 11.2, D-EC-7). ``dev`` = Legacy_Layout: ``docs/`` chỉ ignore ``*.md`` ngay dưới; ``docs.<env>/``
+# của stg/uat bị ignore toàn bộ (mẫu ``/docs.*/``).
+_ACTIVE_ROOTS = ENV_RESOLUTION.roots
+_ENV_ROOTS = tuple(environment.roots_for(e, REPO_ROOT) for e in environment.VALID_ENVS)
+_LEGACY_DOCS_RELDIR = _rel(environment.roots_for("dev", REPO_ROOT).docs)
+_NAMESPACED_DOCS_PREFIXES = tuple(
+    _rel(environment.roots_for(e, REPO_ROOT).docs) + "/" for e in environment.VALID_ENVS if e != "dev"
+)
+_LOCAL_WORK_PREFIXES = tuple(_rel(r.warehouse_local) + "/" for r in _ENV_ROOTS)
+_DISCOVERY_OUTPUT_PREFIXES = tuple(_rel(r.discovery_output) + "/" for r in _ENV_ROOTS)
+
+
+def _in_env(roots: Any, root_name: str, path: Path) -> str:
+    """``path`` (trong Env_Local_Root ``root_name`` của Active_Environment) đặt lại vào ``roots``."""
+    return _rel(getattr(roots, root_name) / path.relative_to(getattr(_ACTIVE_ROOTS, root_name)))
+
+
+# H4: các Local_Only_Artifact bắt buộc bị ignore (Req 22.6), lặp cho cả ba môi trường theo thứ tự
+# dev, stg, uat. Đường dẫn chưa tồn tại vẫn kiểm được.
+_REQUIRED_LOCAL: tuple[tuple[str, Path], ...] = (
+    ("docs", DESIGN_DOC_PATH),
+    ("warehouse_local", SOURCE_MAPPING_PATH),
+    ("warehouse_local", VERIFICATION_REPORT_PATH),
+    ("warehouse_local", CHECKPOINT_REPORT_PATH),
+)
+REQUIRED_IGNORED: tuple[str, ...] = tuple(
+    _in_env(roots, name, path) for roots in _ENV_ROOTS for name, path in _REQUIRED_LOCAL
 )
 
 # H2: file ở gốc Git_Repo thuộc Phase2_Committable_File (ngoài ``warehouse/**``).
@@ -378,7 +396,7 @@ def is_phase2_committable(relpath: str) -> bool:
     p = _norm(relpath)
     if p in PHASE2_ROOT_FILES:
         return True
-    return p.startswith(_WAREHOUSE_PREFIX) and not p.startswith(_LOCAL_WORK_PREFIX)
+    return p.startswith(_WAREHOUSE_PREFIX) and not p.startswith(_LOCAL_WORK_PREFIXES)
 
 
 # ---------------------------------------------------------------------------
@@ -405,7 +423,8 @@ def is_local_only_path(relpath: str) -> bool:
 
     Quy tắc Phase 1 (``publication.is_local_only_path``): ``.env`` hoặc ``.env.*`` trừ ``.env.example``
     ở mọi cấp; ``docs/<tên>.md`` ngay dưới ``docs/``; mọi file dưới ``discovery/output/``. Thêm cho
-    Phase 2: mọi file dưới ``warehouse/local/``.
+    Phase 2: mọi file dưới ``warehouse/local/``. Môi trường stg/uat (dwh-env-config Req 11.2): mọi file
+    dưới ``docs.<env>/``, ``discovery/output.<env>/``, ``warehouse/local.<env>/``.
     """
     p = _norm(relpath)
     if not p or p.endswith("/"):
@@ -414,9 +433,9 @@ def is_local_only_path(relpath: str) -> bool:
     if name == _ENV_FILE or (name.startswith(_ENV_FILE + ".") and name != _ENV_EXAMPLE):
         return True
     parts = p.split("/")
-    if len(parts) == 2 and parts[0] == _DOCS_RELDIR and parts[1].endswith(".md") and len(parts[1]) > 3:
+    if len(parts) == 2 and parts[0] == _LEGACY_DOCS_RELDIR and parts[1].endswith(".md") and len(parts[1]) > 3:
         return True
-    for prefix in (_DISCOVERY_OUTPUT_PREFIX, _LOCAL_WORK_PREFIX):
+    for prefix in (*_NAMESPACED_DOCS_PREFIXES, *_DISCOVERY_OUTPUT_PREFIXES, *_LOCAL_WORK_PREFIXES):
         if p.startswith(prefix) and len(p) > len(prefix):
             return True
     return False

@@ -51,6 +51,7 @@ chỉ mở file ở chế độ ``"a"`` và không ghi khi không thiếu gì.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections.abc import Iterable, Mapping
@@ -63,9 +64,9 @@ from .paths import (
     CHECKPOINT_P5_PATH,
     HEALTH_PATH,
     HISTORY_PATH,
+    ENV_RESOLUTION,
     LOCAL_GUIDE_PATH,
     OPS_DIR,
-    OPS_LOCAL_DIR,
     OPS_REPORT_PATH,
     PROMOTION_CHECK_PATH,
     REGISTER_SCRIPT_PATH,
@@ -77,11 +78,14 @@ from .paths import (
     SOURCE_RECON_PATH,
     TEST_RESULTS_PATH,
     TESTS_LOG_DIR,
+    environment,
 )
 
 __all__ = [
     "APPEND_TARGETS",
     "AppendError",
+    "ENV_MAP_RELPATH",
+    "find_env_map_keys",
     "GITIGNORE_LINES",
     "GITIGNORE_PATTERN",
     "PHASE5_ROOT_FILES",
@@ -116,21 +120,39 @@ def _norm(relpath: str) -> str:
 # ---------------------------------------------------------------------------
 
 PHASE5_SCOPE_DIRS: tuple[str, ...] = (_rel(OPS_DIR),)
-_LOCAL_PREFIX = _rel(OPS_LOCAL_DIR) + "/"
 _SCOPE_PREFIXES = tuple(d + "/" for d in PHASE5_SCOPE_DIRS)
+
+# Env_Local_Root của cả ba môi trường (dev, stg, uat), không phụ thuộc Current_Branch (dwh-env-config
+# Req 11.2, D-EC-7).
+_ACTIVE_ROOTS = ENV_RESOLUTION.roots
+_ENV_ROOTS = tuple(environment.roots_for(e, REPO_ROOT) for e in environment.VALID_ENVS)
+_LOCAL_PREFIXES = tuple(_rel(r.ops_local) + "/" for r in _ENV_ROOTS)
+
+
+def _in_env(roots: Any, root_name: str, path: Path) -> str:
+    """``path`` (trong Env_Local_Root ``root_name`` của Active_Environment) đặt lại vào ``roots``."""
+    return _rel(getattr(roots, root_name) / path.relative_to(getattr(_ACTIVE_ROOTS, root_name)))
+
 
 # File gốc Phase 5 chỉ append; quét toàn bộ với quy tắc chung, quy tắc riêng chỉ trên phần Phase 5.
 PHASE5_ROOT_FILES: tuple[str, ...] = (".gitignore", "README.md")
 
-# Local_Only_Artifact bắt buộc bị ``.gitignore`` bỏ qua (Req 15.4). Đường dẫn chưa tồn tại vẫn kiểm được.
-REQUIRED_IGNORED: tuple[str, ...] = (
-    _rel(HISTORY_PATH),
-    _rel(SOURCE_RECON_PATH),
-    _rel(HEALTH_PATH),
-    _rel(SCHEDULER_XML_PATH),
-    _rel(REGISTER_SCRIPT_PATH),
-    _rel(CHECKPOINT_P5_PATH),
-    _rel(LOCAL_GUIDE_PATH),
+# Environment_Map_File (dwh-env-config Req 1.1, 8.3, 11.3): quét như ``ops/**`` và kiểm khóa.
+ENV_MAP_RELPATH: str = environment.MAP_RELPATH.as_posix()
+
+# Local_Only_Artifact bắt buộc bị ``.gitignore`` bỏ qua (Req 15.4), lặp cho cả ba môi trường theo thứ tự
+# dev, stg, uat. Đường dẫn chưa tồn tại vẫn kiểm được.
+_REQUIRED_LOCAL: tuple[tuple[str, Path], ...] = (
+    ("ops_local", HISTORY_PATH),
+    ("ops_local", SOURCE_RECON_PATH),
+    ("ops_local", HEALTH_PATH),
+    ("ops_local", SCHEDULER_XML_PATH),
+    ("ops_local", REGISTER_SCRIPT_PATH),
+    ("ops_local", CHECKPOINT_P5_PATH),
+    ("docs", LOCAL_GUIDE_PATH),
+)
+REQUIRED_IGNORED: tuple[str, ...] = tuple(
+    _in_env(roots, name, path) for roots in _ENV_ROOTS for name, path in _REQUIRED_LOCAL
 )
 
 _SQL_SUFFIX = ".sql"
@@ -149,12 +171,51 @@ def is_phase5_committable(relpath: str) -> bool:
     p = _norm(relpath)
     if p in PHASE5_ROOT_FILES:
         return True
-    return p.startswith(_SCOPE_PREFIXES) and not p.startswith(_LOCAL_PREFIX)
+    return p.startswith(_SCOPE_PREFIXES) and not p.startswith(_LOCAL_PREFIXES)
 
 
 def _is_local_only(relpath: str) -> bool:
     p = _norm(relpath)
-    return p.startswith(_LOCAL_PREFIX) and len(p) > len(_LOCAL_PREFIX)
+    return any(p.startswith(prefix) and len(p) > len(prefix) for prefix in _LOCAL_PREFIXES)
+
+
+def _key_line(text: str, key: str) -> int | None:
+    """Số dòng (từ 1) đầu tiên chứa ``"<key>"``; ``None`` khi không tìm thấy."""
+    needle = json.dumps(key)
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if needle in line:
+            return lineno
+    return None
+
+
+def find_env_map_keys(text: str) -> list[tuple[int | None, str]]:
+    """Khóa của Environment_Map_File nằm ngoài Req 1.1 → ``(dòng, "ENV_MAP_UNKNOWN_KEY")``.
+
+    Khóa hợp lệ: gốc ``format``/``version``/``branches``/``environments``; mỗi Branch_Rule
+    ``pattern``/``environment``; ``environments`` chỉ có ``dev``/``stg``/``uat``, mỗi mục chỉ có
+    ``lookback_days``. Văn bản không phải JSON object → ``(None, "ENV_MAP_INVALID")``. Hàm thuần; kết quả
+    chỉ có số dòng và loại, không có tên khóa hay giá trị.
+    """
+    try:
+        doc = json.loads(_strip_bom(text))
+    except ValueError:
+        return [(None, "ENV_MAP_INVALID")]
+    if not isinstance(doc, dict):
+        return [(None, "ENV_MAP_INVALID")]
+    unknown: list[str] = [k for k in doc if k not in environment.MAP_KEYS]
+    branches = doc.get("branches")
+    if isinstance(branches, list):
+        for rule in branches:
+            if isinstance(rule, dict):
+                unknown.extend(k for k in rule if k not in environment.RULE_KEYS)
+    envs = doc.get("environments")
+    if isinstance(envs, dict):
+        for name, cfg in envs.items():
+            if name not in environment.VALID_ENVS:
+                unknown.append(name)
+            if isinstance(cfg, dict):
+                unknown.extend(k for k in cfg if k not in environment.ENV_CONFIG_KEYS)
+    return sorted({(_key_line(text, k), "ENV_MAP_UNKNOWN_KEY") for k in unknown}, key=lambda t: (t[0] or 0, t[1]))
 
 
 # ---------------------------------------------------------------------------
@@ -190,7 +251,8 @@ def find_local_paths(text: str) -> list[int]:
 # Append .gitignore / README.md (Req 15.3)
 # ---------------------------------------------------------------------------
 
-GITIGNORE_PATTERN = _LOCAL_PREFIX  # "ops/local/"
+# Mẫu Legacy_Layout cố định (không theo nhánh); ``ops/local.*/`` của stg/uat đã có trong ``.gitignore``.
+GITIGNORE_PATTERN = _rel(environment.roots_for("dev", REPO_ROOT).ops_local) + "/"  # "ops/local/"
 GITIGNORE_LINES: tuple[str, ...] = (
     "# Phase 5 local-only (Run_History, Step_Log, Ops_Report, Source_Reconciliation_File, Health_File,"
     " Scheduler_Definition, Checkpoint_Report_P5)",
@@ -539,8 +601,8 @@ def run_hygiene(
     - ``apply_append``: ``False`` để chỉ quét, không ghi file nào.
     - ``reused``: namespace ``Reused``; mặc định ``reuse.reused()``.
 
-    ``HygieneResult.ignored_ok`` đúng khi ``git check-ignore`` chạy được và cả 7 đường dẫn
-    ``REQUIRED_IGNORED`` bị bỏ qua. ``GitGuardViolation`` được raise lên.
+    ``HygieneResult.ignored_ok`` đúng khi ``git check-ignore`` chạy được và mọi đường dẫn
+    ``REQUIRED_IGNORED`` (cả ba môi trường) bị bỏ qua. ``GitGuardViolation`` được raise lên.
     """
     if reused is None:
         from .reuse import reused as _reused
@@ -620,6 +682,25 @@ def run_hygiene(
             for line in reused.find_quoted_code_values(text, names.code_values):
                 if own(line):
                     add(rel, line, "CODE_VALUE_LITERAL")
+
+    # Environment_Map_File (dwh-env-config Req 8.3, 11.3): Secret, IP, host literal/tên loopback, đường
+    # dẫn máy, tên nguồn, giá trị mã và khóa ngoài Req 1.1. File thiếu do Env_Guard báo (ENV_MAP_MISSING).
+    map_text = _read_text(root / ENV_MAP_RELPATH)
+    if map_text is not None:
+        for f in p2.scan_text(ENV_MAP_RELPATH, map_text, secrets, reused.find_secrets, reused.find_private_ips):
+            if getattr(f, "severity", "ERROR") == "ERROR":
+                add(ENV_MAP_RELPATH, f.line, f.kind)
+        for line in reused.find_host_literals(map_text):
+            add(ENV_MAP_RELPATH, line, "HOST_LITERAL")
+        for line in find_local_paths(map_text):
+            add(ENV_MAP_RELPATH, line, "LOCAL_PATH")
+        if names is not None:
+            for line, kind in reused.find_source_refs(map_text, names.source_schema, names.core_tables):
+                add(ENV_MAP_RELPATH, line, kind)
+            for line in reused.find_quoted_code_values(map_text, names.code_values):
+                add(ENV_MAP_RELPATH, line, "CODE_VALUE_LITERAL")
+        for line, kind in find_env_map_keys(map_text):
+            add(ENV_MAP_RELPATH, line, kind)
     del secrets  # giá trị không rời khỏi vòng quét
 
     # 4. git check-ignore cho Local_Only_Artifact bắt buộc.

@@ -368,11 +368,14 @@ def build_dashboard_data(
     *,
     generated_at: datetime,
     caps: Caps = DEFAULT_CAPS,
+    environment: str | None = None,
 ) -> dict[str, Any]:
     """Dashboard_Data từ KPI_Results_File và các file trạng thái (Req 4, 5, 7.3, 7.4, 12). Thuần.
 
     ``side_labels`` là kết quả ``mockup.side_labels`` (``("Mua", "Bán")`` hoặc tên cột); giá trị khác
     hai cặp đó được thay bằng tên cột. ``generated_at`` là thời điểm sinh có múi giờ của máy.
+    ``environment`` là Active_Environment (dwh-env-config Req 9.1): chuỗi khác rỗng → khóa tùy chọn
+    ``environment`` của Dashboard_Data (``dashboard_ui.js`` điền Env_Badge ``#hdr-env``); khác → không có khóa.
     """
     kpi = kpi if isinstance(kpi, Mapping) else {}
     views = _views(kpi)
@@ -548,7 +551,7 @@ def build_dashboard_data(
     tz = generated_at.tzinfo
     kpi_generated = kpi.get("generated_at")
     kpi_generated = kpi_generated if isinstance(kpi_generated, str) else None
-    return {
+    data: dict[str, Any] = {
         "format": DATA_FORMAT,
         "version": DATA_VERSION,
         "generated_at": generated_at.isoformat(timespec="seconds"),
@@ -569,3 +572,6 @@ def build_dashboard_data(
         "truncation": truncation,
         "warnings": sorted(warnings),
     }
+    if isinstance(environment, str) and environment:
+        data["environment"] = environment
+    return data

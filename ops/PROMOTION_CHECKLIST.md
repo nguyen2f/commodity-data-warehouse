@@ -96,3 +96,22 @@ xác nhận thủ công cùng người quản trị môi trường đích.
 - [ ] Source_Reconciliation_File gần nhất: mọi bảng `PASS`.
 - [ ] Reconciliation_File của Phase 4: mọi view `MATCHED`.
 - [ ] `promotion-check` trả mã thoát 0.
+
+## 12. Môi trường theo nhánh
+
+- [ ] `promotion-check` có kiểm tra `PC_ENVIRONMENT` đạt: Env_Guard đạt và Env_Marker của
+  Ops_Local_Root, Warehouse_Local_Root, Persistent_DWH_Dir bằng Active_Environment của nhánh hiện tại.
+- [ ] Khóa `environment` của Promotion_Check_File là môi trường sẽ promote.
+- [ ] Mã được đưa lên bằng merge theo trình tự `feature/*` → `dev` → `stg`/`uat`; tool không tạo,
+  checkout hay merge nhánh. Môi trường `prod` không được hỗ trợ.
+- [ ] `config/environments.json` giống nhau trên mọi nhánh: `dev`→`dev`, `stg`→`stg`, `uat`→`uat`,
+  `feature/*`→`dev`; nhánh khác (ví dụ `main`) bị từ chối. `lookback_days` của môi trường đích đúng ý định.
+- [ ] `dwh_ops env` sau khi checkout nhánh đích: đúng môi trường, đúng tên Env_Secret_File, các thư mục
+  cục bộ có hậu tố `.<tên>` (`stg`/`uat`) và Env_Marker không báo lỗi.
+- [ ] Env_Secret_File `.env.stg`/`.env.uat` có `ENV_LABEL` bằng `STG`/`UAT`, `CCP_DB_*` khác DEV (không
+  bị `ENV_SOURCE_SAME_AS_DEV`), và không được commit (`git check-ignore` xác nhận).
+- [ ] Persistent_DWH của DEV đã dừng (`etl_pipeline dwh-stop`) trước khi checkout; một working copy chỉ
+  chạy một môi trường tại một thời điểm.
+- [ ] Chuỗi trên môi trường đích chạy bằng `dwh_ops run --job daily_chain --expect-env <tên>`; tác vụ
+  lịch (nếu có) tên `DWH Daily Chain <Env_Label>` và có `--expect-env`.
+- [ ] Dashboard, Ops_Report và Checkpoint_Report hiển thị đúng nhãn môi trường đích.

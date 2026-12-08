@@ -53,6 +53,7 @@ from .confirmed_meanings import build_template
 from .confirmed_meanings import parse as parse_confirmed
 from .confirmed_meanings import render as render_confirmed
 from .ddl_builder import build_ddl
+from .environment import VALID_ENVS, secret_file_name
 from .docgen import render_all
 from .docgen.project_plan_doc import decision_impacts
 from .errors import QueryTimeout
@@ -151,6 +152,19 @@ class SnapshotError(Exception):
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def env_secret_files(root: Path) -> list[Path]:
+    """Env_Secret_File ``.env.<env>`` (mọi env trong ``VALID_ENVS``) đang có ở gốc ``root``.
+
+    Chỉ kiểm tra tồn tại, không đọc nội dung. ``root/.env`` đã được ``secret_scan`` loại sẵn.
+    """
+    found: list[Path] = []
+    for env in VALID_ENVS:
+        path = Path(root) / secret_file_name(env)
+        if path.is_file():
+            found.append(path)
+    return found
 
 
 def _write_json(writer: ArtifactWriter, relpath: str, obj: Any) -> Path:
@@ -314,8 +328,9 @@ def _generate_and_check(
     template = build_template(model.needs_confirmation)
     writer.write_output(TEMPLATE_RELPATH, render_confirmed(template))
 
-    # Req 19.1: quét mọi file trừ .env và .git/, gồm Local_Only_Artifact vừa sinh.
-    secret = secret_scan(writer.root, cfg.secrets)
+    # Req 19.1: quét mọi file trừ .env, Env_Secret_File (.env.<env>) và .git/, gồm
+    # Local_Only_Artifact vừa sinh.
+    secret = secret_scan(writer.root, cfg.secrets, exclude=env_secret_files(writer.root))
     _write_json(writer, SECRET_SCAN_RELPATH, secret)
 
     # Req 21.5–21.7. GitGuardViolation được raise lên caller (exit 3).
@@ -532,15 +547,25 @@ def _read_json(path: Path, label: str) -> Any:
         raise SnapshotError(f"{label} không đọc được ({type(exc).__name__})") from None
 
 
-def load_snapshot(root: Path, source_schema: str) -> DbSnapshot:
+def _output_file(root: Path, output_root: Path | None, relpath: str) -> Path:
+    if output_root is None:
+        return root.joinpath(*relpath.split("/"))
+    return Path(output_root) / relpath.rsplit("/", 1)[-1]
+
+
+def load_snapshot(
+    root: Path, source_schema: str, *, output_root: Path | None = None
+) -> DbSnapshot:
     """Đọc và kiểm tra ``ccp_snapshot.json`` + ``run_meta.json``; raise ``SnapshotError``.
 
-    Từ chối khi: thiếu file, ``schema_version`` khác ``SNAPSHOT_SCHEMA_VERSION``, ``status``
-    khác ``OK``, ``source_schema`` khác cấu hình hiện tại, hoặc snapshot sai cấu trúc.
+    ``output_root``: Discovery_Output_Root của Active_Environment (mặc định
+    ``<root>/discovery/output``). Từ chối khi: thiếu file, ``schema_version`` khác
+    ``SNAPSHOT_SCHEMA_VERSION``, ``status`` khác ``OK``, ``source_schema`` khác cấu hình hiện
+    tại, hoặc snapshot sai cấu trúc.
     """
     root = Path(root)
-    meta = _read_json(root.joinpath(*RUN_META_RELPATH.split("/")), "run_meta.json")
-    data = _read_json(root.joinpath(*SNAPSHOT_RELPATH.split("/")), "ccp_snapshot.json")
+    meta = _read_json(_output_file(root, output_root, RUN_META_RELPATH), "run_meta.json")
+    data = _read_json(_output_file(root, output_root, SNAPSHOT_RELPATH), "ccp_snapshot.json")
     if not isinstance(meta, Mapping) or not isinstance(data, Mapping):
         raise SnapshotError("run_meta.json hoặc ccp_snapshot.json không phải object JSON")
     for label, obj in (("run_meta.json", meta), ("ccp_snapshot.json", data)):
@@ -593,7 +618,9 @@ def run_docs_only(
     ``CẦN XÁC NHẬN`` giữ nguyên; ``regeneration_result.json`` vẫn được ghi kèm cảnh báo.
     """
     try:
-        snapshot = load_snapshot(writer.root, cfg.source_schema)
+        snapshot = load_snapshot(
+            writer.root, cfg.source_schema, output_root=getattr(writer, "output_root", None),
+        )
     except SnapshotError as exc:
         log.error("--docs-only: %s", exc)
         out(f"--docs-only: snapshot không hợp lệ: {exc}")

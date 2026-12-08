@@ -385,6 +385,7 @@ body { font-family: Segoe UI, Arial, sans-serif; margin: 0; background: #f6f8fa;
 header { background: #0b3d91; color: #ffffff; padding: 12px 24px; }
 header h1 { margin: 0; font-size: 20px; }
 header p { margin: 4px 0 0 0; font-size: 12px; }
+header .env-badge { display: inline-block; margin-top: 4px; padding: 1px 8px; border-radius: 4px; background: #ffffff; color: #0b3d91; font-size: 12px; font-weight: bold; }
 nav { background: #ffffff; border-bottom: 1px solid #d0d7de; padding: 8px 24px; }
 nav a { margin-right: 18px; color: #0b3d91; text-decoration: none; font-weight: bold; }
 section.page { background: #ffffff; margin: 16px 24px; padding: 16px 20px; border: 1px solid #d0d7de; }
@@ -549,11 +550,15 @@ def _page_contracts(views: Mapping[str, Any]) -> str:
     return f"{table}<p class=\"note\">OHLC theo (ngày, hợp đồng) từ dòng khớp (Trade_Basis).</p>"
 
 
-def build_pages(kpi_results: Mapping[str, Any], side_labels: tuple[str, str]) -> str:
+def build_pages(
+    kpi_results: Mapping[str, Any], side_labels: tuple[str, str], *, env_label: str | None = None
+) -> str:
     """HTML đầy đủ của Dashboard_Mockup gồm 3 trang (Req 12.1–12.4, 12.6). Thuần.
 
     ``kpi_results`` theo định dạng KPI_Results_File (``views`` → dòng của từng Analytics_View);
-    ``side_labels`` là nhãn chiều Mua/Bán (``("Mua", "Bán")`` hoặc tên cột).
+    ``side_labels`` là nhãn chiều Mua/Bán (``("Mua", "Bán")`` hoặc tên cột). ``env_label``
+    (dwh-env-config Req 9.2): chuỗi khác rỗng → thêm vào ``<title>`` và Env_Badge
+    ``<span id="hdr-env">`` trong header; ``None``/rỗng → không có nhãn.
     """
     views = _views(kpi_results)
     labels = (str(side_labels[0]), str(side_labels[1]))
@@ -566,11 +571,14 @@ def build_pages(kpi_results: Mapping[str, Any], side_labels: tuple[str, str]) ->
     )
     generated = kpi_results.get("generated_at") if isinstance(kpi_results, Mapping) else None
     sub = f"Sinh từ KPI_Results_File lúc {_esc(generated)}." if generated else "Sinh từ KPI_Results_File."
+    label = env_label.strip() if isinstance(env_label, str) else ""
+    title_env = f" [{_esc(label)}]" if label else ""
+    badge = f'<span id="hdr-env" class="env-badge">{_esc(label)}</span>' if label else ""
     return (
         '<!DOCTYPE html>\n<html lang="vi"><head><meta charset="utf-8"/>'
-        "<title>Dashboard_Mockup – Commodity Exchange &amp; CCP DWH</title>"
+        f"<title>Dashboard_Mockup – Commodity Exchange &amp; CCP DWH{title_env}</title>"
         f"<style>{_esc(_CSS)}</style></head><body>"
-        f"<header><h1>Dashboard_Mockup – Commodity Exchange &amp; CCP DWH</h1><p>{sub}</p></header>"
+        f"<header><h1>Dashboard_Mockup – Commodity Exchange &amp; CCP DWH</h1>{badge}<p>{sub}</p></header>"
         f"<nav>{nav}</nav>{sections}</body></html>\n"
     )
 

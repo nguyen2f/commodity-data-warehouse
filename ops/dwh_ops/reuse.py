@@ -49,6 +49,7 @@ PHASE1_MODULES: tuple[str, ...] = (
     "secret_scan",
     "private_ip",
     "git_guard",
+    "environment",
 )
 PHASE2_PACKAGE = "dwh_warehouse"
 PHASE2_MODULES: tuple[str, ...] = ("migrations", "hygiene", "phase1", "embedded_pg")
@@ -79,6 +80,7 @@ class Reused:
     secret_scan: ModuleType
     private_ip: ModuleType
     git_guard: ModuleType
+    environment: ModuleType
     # --- Phase 1: hàm/lớp ---
     load_config: Callable[..., Any]
     parse_env_file: Callable[[str], dict[str, str]]
@@ -97,6 +99,11 @@ class Reused:
     find_private_ips: Callable[[str], list[tuple[int, str]]]
     GitRunner: type
     GitGuardViolation: type
+    resolve_layout: Callable[..., Any]
+    run_guard: Callable[..., Any]
+    emit_guard: Callable[..., Any]
+    roots_for: Callable[..., Any]
+    marker_decision: Callable[..., Any]
     # --- Phase 2: module ---
     migrations: ModuleType
     hygiene: ModuleType
@@ -189,6 +196,7 @@ def load_reused(
     conn = p1["connection"]
     guard = p1["sql_guard"]
     catalog = p1["sql_catalog"]
+    env_mod = p1["environment"]
     hyg2 = p2["hygiene"]
     plan = p3["extract_plan"]
     reader = p3["source_reader"]
@@ -219,6 +227,11 @@ def load_reused(
         find_private_ips=p1["private_ip"].find_private_ips,
         GitRunner=p1["git_guard"].GitRunner,
         GitGuardViolation=p1["git_guard"].GitGuardViolation,
+        resolve_layout=env_mod.resolve_layout,
+        run_guard=env_mod.run_guard,
+        emit_guard=env_mod.emit_guard,
+        roots_for=env_mod.roots_for,
+        marker_decision=env_mod.marker_decision,
         # Phase 2
         lint=p2["migrations"].lint,
         load_migration_set=p2["migrations"].load_migration_set,

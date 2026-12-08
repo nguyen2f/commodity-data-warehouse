@@ -531,8 +531,11 @@ def build_checkpoint_p4(
     dropped: Sequence[DroppedKpi] = DROPPED_KPIS,
     *,
     generated_at: str | None = None,
+    env_label: str | None = None,
 ) -> str:
     """Markdown của Checkpoint_Report_P4 (thuần, Req 15.1, 15.2).
+
+    ``env_label`` (dwh-env-config Req 9.3): chuỗi khác rỗng → dòng ``Môi trường: <Env_Label>`` ngay sau tiêu đề.
 
     - ``mart_apply``: nội dung ``mart_apply.json`` (``None`` khi chưa chạy).
     - ``reconciliation``: nội dung Reconciliation_File hoặc ``ReconcileResult``.
@@ -543,6 +546,8 @@ def build_checkpoint_p4(
     """
     summary = kpi_summary if isinstance(kpi_summary, Mapping) else {}
     lines: list[str] = ["# Checkpoint_Report_P4 – Analytics Views & Power BI Dashboard", ""]
+    if isinstance(env_label, str) and env_label.strip():
+        lines += [f"Môi trường: {_cell(env_label.strip())}", ""]
     if generated_at:
         lines += [f"Sinh lúc {_cell(generated_at)} bởi `python -B -m dwh_analytics report`.", ""]
     lines += _summary_section(mart_apply, reconciliation, hygiene)
