@@ -81,6 +81,8 @@ _LIBPQ_OTHER_KEY = re.compile(r"(?i)(?<![\w.])(?:host|hostaddr|port|dbname|user)
 _PASSWORD_ASSIGNMENT = re.compile(r"(?i)(password|passwd|pwd)\s*[=:]\s*(<[^<>\n]*>|\S+)")
 
 _VALUE_STRIP = "\"'`,;()[]{}"
+# Giá trị chỉ là tham chiếu biến môi trường (`${NAME}` / `$NAME`, có thể bọc nháy) → không phải bí mật.
+_ENV_VAR_REFERENCE = re.compile(r"""(["']?)\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)\1""")
 
 
 # ---------------------------------------------------------------------------
@@ -149,7 +151,7 @@ def _libpq_in(line: str) -> bool:
 
 def _assignment_in(segment: str) -> bool:
     for m in _PASSWORD_ASSIGNMENT.finditer(segment):
-        if not _is_placeholder(m.group(2)):
+        if not _is_placeholder(m.group(2)) and not _ENV_VAR_REFERENCE.fullmatch(m.group(2)):
             return True
     return False
 

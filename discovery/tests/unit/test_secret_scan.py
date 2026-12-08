@@ -138,3 +138,20 @@ def test_scan_passes_and_exclude_dir(tmp_path: Path) -> None:
     (tmp_path / "b.txt").write_text("nothing\n", encoding="utf-8")
     res = scan(tmp_path, [pw], exclude={tmp_path / "skip"})
     assert res.passed is True and res.findings == []
+
+
+def test_password_assignment_env_var_reference_not_flagged() -> None:
+    name = "DWH_" + "DB_" + KW.upper()
+    refs = ["${" + name + "}", "$" + name, '"${' + name + '}"', "'$" + name + "'"]
+    lines = []
+    for r in refs:
+        lines += [f"      POSTGRES_{KW.upper()}: {r}", f"{KW.upper()}={r}", f"{KW}:   {r}"]
+    assert [f for f in find_secrets("c.yml", "\n".join(lines), []) if f.kind == "PASSWORD_ASSIGNMENT"] == []
+
+
+def test_password_assignment_non_pure_env_reference_still_flagged() -> None:
+    v = _pw()
+    bad = [v, "${VAR:-" + v + "}", "abc${VAR}", "${VAR}" + v, "${VAR", "$1" + v, '"${VAR}\'']
+    text = "\n".join(f"{KW}: {b}" for b in bad)
+    lines = {f.line for f in find_secrets("c.yml", text, []) if f.kind == "PASSWORD_ASSIGNMENT"}
+    assert lines == set(range(1, len(bad) + 1))
